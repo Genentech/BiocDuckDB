@@ -529,7 +529,7 @@ test_that("readParquet gives a clear error for a multi_assay_experiment with no 
     pkg$resources <- pkg$resources[resnames != "subjects"]
     jsonlite::write_json(pkg, file.path(tmpdir, "datapackage.json"), auto_unbox = TRUE)
 
-    expect_error(readParquet(tmpdir), "requires a 'subjects' resource")
+    expect_error(readParquet(tmpdir), "needs a resource named 'subjects'")
 })
 
 test_that("MultiAssayExperiment with flat array-like objects works", {

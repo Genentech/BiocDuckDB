@@ -1,3 +1,61 @@
+# BiocDuckDB 1.1.2
+
+## Significant changes
+
+- `readParquet()` reads a `model` that is a string of any other value as a
+  `SimpleList` of its resources, as the profile says of an open `model`. It
+  stopped with "unsupported model". A `model` that is not a string is an error.
+- A manifest that is refused is refused with a message. This covers two
+  resources of the same name (the second was never read), a layout that is not
+  in the profile (an assay with one was left out without a word), an empty
+  manifest or one that is not JSON, a `datapackage.json` that is a directory,
+  a named pipe or an empty file (a pipe blocked for ever), a manifest that has
+  no `features` or `samples` resource, and a `multi_assay_experiment` without
+  `subjects`. A resource that is not in the package is named, and no longer
+  comes back as a syntax error of DuckDB. All are of class
+  `biocduckdb_manifest_error` or `biocduckdb_resource_error`.
+
+## Bug fixes
+
+- An assay of whole numbers that was written as a double is read as a double,
+  and one that was written as an integer is read as an integer, as the manifest
+  says. The file holds them in the narrowest integer that fits, and they were
+  read as that integer, so `-X`, `X + X` and `X * 100L` stopped with "Overflow in
+  addition of UINT8". An integer wider than 32 bits is left as it is.
+- The column that holds the values of an assay is the one that is not an index
+  or a partition, or the one named `value`. It was the first column after the
+  indexes, so a manifest that lacked the `foreignKeys` returned the sample
+  indexes as the counts, with no message. An assay whose manifest names no index
+  columns is an error that says so, and one with several candidates and none
+  named `value` is an error that lists them.
+- The keys of the `features` and `samples` tables have to be the integers 1 to n,
+  each once. Keys that start at 0, skip, or repeat mapped the entries of the assay
+  to other rows, or to none, and failed later with "NAs are not allowed in
+  subscripted assignments". The error is at the read and names the resource and
+  the keys that it holds.
+- A package that is written with a partitioned assay has `partitioning` as an
+  array in its manifest, as the profile now says. It was a string when there was
+  one column, and a reader that expects a list of columns, as the Python
+  package does, could not read it. A string still reads.
+- `writeParquet()` of an assay that is a 64 bit integer, which `readParquet()` of
+  a package with a value above 2^31 gives, failed with "cannot make a vector of
+  mode 'integer64'".
+- A column that arrow cannot write is named in the error. The message was
+  "Cannot infer type from vector".
+- `datapackage.json` is read with `readChar()` and `fromJSON()`. `read_json()` on
+  a file took time that grew with the square of its length (a review measured 56
+  seconds for 100 MB against 0.3 seconds for `readChar()` and `fromJSON()`). A
+  remote manifest that cannot be read says so without the user, the password or
+  the signature of its URL.
+
+## Documentation
+
+- `?readParquet` has a quick start, says what a package must hold, and says what
+  surprises: the names of the dimensions of an assay are the names of its index
+  columns, `sum(x)` and `max(x)` of a `DuckDBMatrix` can return 0 and `-Inf` on
+  macOS while `sum(x, as.sparse = FALSE)` and `colSums(x)` are right, and the
+  notice about `~/.duckdb` is not shown when `duckdb.home` is set.
+
 # BiocDuckDB 1.1.1
 
 ## Significant changes

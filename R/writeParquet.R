@@ -442,6 +442,31 @@ function(x, path, ...)
   standardGeneric("writeParquet")
 })
 
+#' @importFrom arrow as_arrow_table
+.nameBadColumn <- function(x, expr) {
+    withCallingHandlers(expr, error = function(e) {
+        bad <- NULL
+        for (nm in names(x)) {
+            ok <- tryCatch({
+                as_arrow_table(x[nm])
+                TRUE
+            }, error = function(e2) FALSE)
+            if (!ok) {
+                bad <- nm
+                break
+            }
+        }
+        if (!is.null(bad)) {
+            stop(sprintf("the column '%s' cannot be written to Parquet: %s", bad,
+                         conditionMessage(e)), call. = FALSE)
+        }
+    })
+}
+
+.emptyOfType <- function(type) {
+    if (identical(type, "integer64")) structure(double(), class = "integer64") else vector(type)
+}
+
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 ### Helper functions
 ###
@@ -694,7 +719,7 @@ function(x,
                                     categoriesOrdered = TRUE)
                            }
                        }),
-                list(.buildFieldSpec(name = datacol, x = vector(type(x)))))
+                list(.buildFieldSpec(name = datacol, x = .emptyOfType(type(x)))))
 
     # Generate foreign key metadata
     if (is.null(indexrefs)) {
@@ -781,7 +806,7 @@ function(x, path, name, dimension, layout, indexcol, keycol, dimtbl,
         schema[["foreignKeys"]] <- refs
 
     if (!is.null(dimtbl) && ncol(dimtbl) > 0L)
-        schema[["partitioning"]] <- colnames(dimtbl)
+        schema[["partitioning"]] <- as.list(colnames(dimtbl))  # always an array in the manifest
 
     spatial_coords <- .spatialCoordsSchema(x, layout)
     if (!is.null(spatial_coords))
@@ -944,28 +969,30 @@ function(x, path, indexcol, keycol, dimtbl, name, dimension, layout,
         # the narrowed arrowType recorded per column below.
         write_obj <- x
         if (length(narrow_types)) {
-            write_obj <- as_arrow_table(x)
+            write_obj <- .nameBadColumn(x, as_arrow_table(x))
             for (nm in names(narrow_types)) {
                 write_obj[[nm]] <- write_obj[[nm]]$cast(narrow_types[[nm]])
             }
         }
 
         cmp <- resolveParquetCompression()
-        if (flat_part) {
-            # Pin row groups so row-groups-per-file >= query threads. Matches
-            # the coord path's fixed 491520 (writeCoordArray-duckdb.R).
-            dots <- list(...)
-            if (is.null(dots[["chunk_size"]])) {
-                dots[["chunk_size"]] <- 491520L
+        .nameBadColumn(x, {
+            if (flat_part) {
+                # Pin row groups so row-groups-per-file >= query threads. Matches
+                # the coord path's fixed 491520 (writeCoordArray-duckdb.R).
+                dots <- list(...)
+                if (is.null(dots[["chunk_size"]])) {
+                    dots[["chunk_size"]] <- 491520L
+                }
+                do.call(write_parquet, c(list(write_obj, prep$pq_path,
+                        compression = cmp[["compression"]],
+                        compression_level = cmp[["compression_level"]]), dots))
+            } else {
+                write_dataset(write_obj, path, format = "parquet",
+                              compression = cmp[["compression"]],
+                              compression_level = cmp[["compression_level"]], ...)
             }
-            do.call(write_parquet, c(list(write_obj, prep$pq_path,
-                    compression = cmp[["compression"]],
-                    compression_level = cmp[["compression_level"]]), dots))
-        } else {
-            write_dataset(write_obj, path, format = "parquet",
-                          compression = cmp[["compression"]],
-                          compression_level = cmp[["compression_level"]], ...)
-        }
+        })
     }
 
     .buildTableResourceMetadata(

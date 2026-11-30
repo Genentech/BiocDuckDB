@@ -27,8 +27,9 @@ Supported values: \code{"summarized_experiment"},
 \code{"ranged_summarized_experiment"}, \code{"single_cell_experiment"},
 \code{"experiment_list"}, \code{"multi_assay_experiment"},
 \code{"multi_assay_spatial_experiment"}. When \code{NULL} (absent from the
-package JSON), all resources are returned as a \code{SimpleList} with no
-imposed schema.}
+package JSON), or a string that is not one of these, all resources are
+returned as a \code{SimpleList} with no imposed schema. A \code{model} that
+is not a string is an error.}
 
 \item{...}{Additional arguments passed to internal helper functions.}
 }
@@ -79,6 +80,49 @@ structure of the data, including resource schemas with field definitions,
 primary keys, and semantic meanings (sequence_name, start, end, strand for
 genomic data) encoded in the \code{datapackage.json} file.
 }
+\section{Quick start}{
+
+\preformatted{
+x <- readParquet("path/to/package")
+counts <- SummarizedExperiment::assay(x, "counts")  # a DuckDBMatrix, genes x cells
+counts[1:5, 1:3]                                    # a DelayedMatrix, nothing read yet
+as.matrix(counts[1:5, 1:3])                         # the values of the block
+colSums(counts)                                     # computed in DuckDB
+}
+Nothing is read into memory until a value is asked for. A matrix of whole
+numbers that was written as a double is a double here, and one written as an
+integer is an integer, whatever width the file stores it in.
+}
+
+\section{What a package must hold}{
+
+The index columns of an assay are named by the \code{foreignKeys} of its
+resource, and the column of its values is the one that is not an index, or
+the one named \code{value}. The keys of the \code{features} and
+\code{samples} tables are the integers 1 to n, each once, since the assay
+finds the row of an entry by its key. A package that does not meet these is
+refused with an error of class \code{biocduckdb_manifest_error} or
+\code{biocduckdb_resource_error}, which names the resource.
+}
+
+\section{Things that can surprise}{
+
+\itemize{
+  \item The names of the dimensions of an assay (\code{names(dimnames(x))})
+    are the names of its index columns, \code{__feature__} and
+    \code{__sample__}.
+  \item \code{sum(x)} and \code{max(x)} of a \code{DuckDBMatrix} can return 0
+    and \code{-Inf} on some machines (seen on macOS), when a warning from the
+    OpenMP runtime, \code{omp_pause_resource()}, is taken by DelayedArray for
+    an overflow. \code{sum(x, as.sparse = FALSE)} is correct, and so are
+    \code{colSums(x)} and \code{rowSums(x)}.
+  \item DuckDB keeps downloaded extensions and secrets in \code{~/.duckdb}
+    and says so when it first starts. The notice is not shown, and the
+    directory is not used, when \code{options(duckdb.home = <directory>)} or
+    the environment variable \code{DUCKDB_R_HOME} is set.
+}
+}
+
 \section{Supported Object Types}{
 
 \describe{

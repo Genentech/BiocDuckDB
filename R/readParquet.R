@@ -22,8 +22,9 @@
 #' \code{"ranged_summarized_experiment"}, \code{"single_cell_experiment"},
 #' \code{"experiment_list"}, \code{"multi_assay_experiment"},
 #' \code{"multi_assay_spatial_experiment"}. When \code{NULL} (absent from the
-#' package JSON), all resources are returned as a \code{SimpleList} with no
-#' imposed schema.
+#' package JSON), or a string that is not one of these, all resources are
+#' returned as a \code{SimpleList} with no imposed schema. A \code{model} that
+#' is not a string is an error.
 #' @param ... Additional arguments passed to internal helper functions.
 #'
 #' @return
@@ -63,6 +64,43 @@
 #' structure of the data, including resource schemas with field definitions,
 #' primary keys, and semantic meanings (sequence_name, start, end, strand for
 #' genomic data) encoded in the \code{datapackage.json} file.
+#'
+#' @section Quick start:
+#' \preformatted{
+#' x <- readParquet("path/to/package")
+#' counts <- SummarizedExperiment::assay(x, "counts")  # a DuckDBMatrix, genes x cells
+#' counts[1:5, 1:3]                                    # a DelayedMatrix, nothing read yet
+#' as.matrix(counts[1:5, 1:3])                         # the values of the block
+#' colSums(counts)                                     # computed in DuckDB
+#' }
+#' Nothing is read into memory until a value is asked for. A matrix of whole
+#' numbers that was written as a double is a double here, and one written as an
+#' integer is an integer, whatever width the file stores it in.
+#'
+#' @section What a package must hold:
+#' The index columns of an assay are named by the \code{foreignKeys} of its
+#' resource, and the column of its values is the one that is not an index, or
+#' the one named \code{value}. The keys of the \code{features} and
+#' \code{samples} tables are the integers 1 to n, each once, since the assay
+#' finds the row of an entry by its key. A package that does not meet these is
+#' refused with an error of class \code{biocduckdb_manifest_error} or
+#' \code{biocduckdb_resource_error}, which names the resource.
+#'
+#' @section Things that can surprise:
+#' \itemize{
+#'   \item The names of the dimensions of an assay (\code{names(dimnames(x))})
+#'     are the names of its index columns, \code{__feature__} and
+#'     \code{__sample__}.
+#'   \item \code{sum(x)} and \code{max(x)} of a \code{DuckDBMatrix} can return 0
+#'     and \code{-Inf} on some machines (seen on macOS), when a warning from the
+#'     OpenMP runtime, \code{omp_pause_resource()}, is taken by DelayedArray for
+#'     an overflow. \code{sum(x, as.sparse = FALSE)} is correct, and so are
+#'     \code{colSums(x)} and \code{rowSums(x)}.
+#'   \item DuckDB keeps downloaded extensions and secrets in \code{~/.duckdb}
+#'     and says so when it first starts. The notice is not shown, and the
+#'     directory is not used, when \code{options(duckdb.home = <directory>)} or
+#'     the environment variable \code{DUCKDB_R_HOME} is set.
+#' }
 #'
 #' @section Supported Object Types:
 #' \describe{
@@ -187,7 +225,9 @@ function(path,
          ...)
 {
     .validateDatapackage(package)
-    if (is.null(model))
+    if (!is.null(model) && (!is.character(model) || length(model) != 1L || is.na(model)))
+        .manifestError("'model' must be a string")
+    if (is.null(model) || !(model %in% .READABLE_MODELS))
         return(.readParquetSimpleList(path, package, ...))
     switch(model,
            "summarized_experiment"          =,
@@ -195,11 +235,36 @@ function(path,
            "single_cell_experiment"         = .readParquetSE(path, package, ...),
            "experiment_list"                = .readParquetExps(path, package[["resources"]], ...),
            "multi_assay_experiment"         = .readParquetMAE(path, package, ...),
-           "multi_assay_spatial_experiment" = .readParquetMASE(path, package, ...),
-           stop("unsupported model: ", model))
+           "multi_assay_spatial_experiment" = .readParquetMASE(path, package, ...))
 }
 
-#' @importFrom jsonlite fromJSON read_json
+.READABLE_MODELS <- c("summarized_experiment", "ranged_summarized_experiment",
+                      "single_cell_experiment", "experiment_list",
+                      "multi_assay_experiment", "multi_assay_spatial_experiment")
+
+.LAYOUTS <- c("coord_array", "data_frame", "transposed_data_frame", "embedding_table",
+              "genomic_ranges", "genomic_ranges_list", "graph_edges", "spatial_points",
+              "spatial_shapes", "spatial_raster_ref", "spatial_label_coord",
+              "spatial_element_registry", "nested_data_frame", "nested_experiment")
+
+.redactUrl <- function(x) {
+    keys <- paste0("X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|",
+                   "X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|Signature|",
+                   "sig|sv|se|sp|token|access_token|sas_token|api_key|apikey|key")
+    x <- gsub("(://)[^/@[:space:]'\"]+@", "\\1***@", x, perl = TRUE)
+    gsub(sprintf("((?:[?&]|\\[\\?\\])(?:%s)=)[^&[:space:]'\"]*", keys),
+         "\\1***", x, perl = TRUE, ignore.case = TRUE)
+}
+
+.parseManifest <- function(text, where) {
+    tryCatch(fromJSON(text, simplifyVector = TRUE, simplifyDataFrame = FALSE,
+                      simplifyMatrix = FALSE),
+             error = function(e)
+                 .manifestError("'", where, "' is not valid JSON: ",
+                                sub("\n.*$", "", conditionMessage(e))))
+}
+
+#' @importFrom jsonlite fromJSON
 #' @importFrom DBI dbGetQuery
 #' @importFrom DuckDBDataFrame acquireDuckDBConn configureCloud
 .readDatapackage <- function(path) {
@@ -207,18 +272,32 @@ function(path,
     remote <- is.character(path) && length(path) == 1L && !is.na(path) &&
         grepl("^(s3|gs|gcs|az|azure|abfss|r2|http|https)://", path)
     if (remote) {
-        conn <- acquireDuckDBConn()
-        configureCloud(conn)
-        res <- dbGetQuery(conn, sprintf(
-            "SELECT content FROM read_text('%s')", gsub("'", "''", dp)))
+        shown <- .redactUrl(dp)
+        res <- tryCatch({
+            conn <- acquireDuckDBConn()
+            configureCloud(conn)
+            dbGetQuery(conn, sprintf(
+                "SELECT content FROM read_text('%s')", gsub("'", "''", dp)))
+        }, error = function(e) {
+            stop("could not read remote datapackage.json at '", shown, "': ",
+                 sub("\n.*$", "", .redactUrl(conditionMessage(e))), call. = FALSE)
+        })
         if (nrow(res) == 0L || is.na(res[["content"]][[1L]])) {
-            stop("could not read remote datapackage.json at '", dp, "'")
+            stop("could not read remote datapackage.json at '", shown, "'")
         }
-        return(fromJSON(res[["content"]][[1L]], simplifyVector = TRUE,
-                        simplifyDataFrame = FALSE, simplifyMatrix = FALSE))
+        return(.parseManifest(res[["content"]][[1L]], shown))
     }
-    read_json(dp, simplifyVector = TRUE, simplifyDataFrame = FALSE,
-              simplifyMatrix = FALSE)
+    if (!file.exists(dp))
+        .manifestError("there is no datapackage.json at '", dp, "'")
+    info <- file.info(dp, extra_cols = FALSE)
+    if (isTRUE(info[["isdir"]]))
+        .manifestError("'", dp, "' is a directory")
+    size <- info[["size"]]
+    if (is.na(size) || size == 0)
+        .manifestError("'", dp, "' is empty, or is not a regular file")
+    text <- readChar(dp, size, useBytes = TRUE)
+    Encoding(text) <- "UTF-8"
+    .parseManifest(text, dp)
 }
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -237,6 +316,11 @@ function(path,
 .validateDatapackage <- function(package) {
     if (!is.list(package) || is.data.frame(package))
         .manifestError("it must be a JSON object")
+    if (length(package) == 0L)
+        .manifestError("it is empty")
+    model <- package[["model"]]
+    if (!is.null(model) && !(is.character(model) && length(model) == 1L && !is.na(model)))
+        .manifestError("'model' must be a string")
     resources <- package[["resources"]]
     if (is.null(resources))
         return(invisible(package))
@@ -252,11 +336,21 @@ function(path,
                 .manifestError("resource ", i, " needs a '", field, "' that is a non-empty string")
         }
         .checkResourcePath(r[["path"]], i)
+        layout <- r[["layout"]]
+        if (!is.null(layout) &&
+            !(is.character(layout) && length(layout) == 1L && layout %in% .LAYOUTS))
+            .manifestError("resource '", r[["name"]], "' has a layout that is not one of: ",
+                           paste(.LAYOUTS, collapse = ", "))
     }
     paths <- vapply(resources, `[[`, character(1L), "path")
     dup <- unique(paths[duplicated(paths)])
     if (length(dup))
         .manifestError("these resources have the same path: ",
+                       paste(sprintf("'%s'", head(dup, 5L)), collapse = ", "))
+    nms <- vapply(resources, `[[`, character(1L), "name")
+    dup <- unique(nms[duplicated(nms)])
+    if (length(dup))
+        .manifestError("these resources have the same name: ",
                        paste(sprintf("'%s'", head(dup, 5L)), collapse = ", "))
     invisible(package)
 }
@@ -466,10 +560,39 @@ function(path,
     SimpleList(out)
 }
 
+.resourceError <- function(resource, ..., parent = NULL) {
+    classes <- if (is.null(parent)) character() else
+        setdiff(class(parent), c("error", "condition", "biocduckdb_resource_error"))
+    stop(structure(
+        class = c("biocduckdb_resource_error", classes, "error", "condition"),
+        list(message = paste0("resource '", resource[["name"]], "' (", resource[["path"]],
+                              "): ", ...),
+             call = NULL, parent = parent)))
+}
+
 .readParquetResource <- function(path, resource, ...) {
-    fullpath <- .resourcePath(path, resource[["path"]])
-    if (isTRUE(resource[["layout"]] %in% c("data_frame", "embedding_table", "nested_data_frame")))
+    layout <- resource[["layout"]]
+    if (!(is.character(layout) && length(layout) == 1L && !is.na(layout)))
+        .resourceError(resource, "has no 'layout', so it cannot be read")
+    fullpath <- .resourceFullPath(path, resource)
+    if (isTRUE(layout %in% c("data_frame", "embedding_table", "nested_data_frame")))
         .checkSchemaDrift(fullpath, resource)
+    tryCatch(.readParquetLayout(fullpath, resource, ...),
+             error = function(e) {
+                 if (inherits(e, c("biocduckdb_manifest_error", "biocduckdb_resource_error")))
+                     stop(e)
+                 .resourceError(resource, conditionMessage(e), parent = e)
+             })
+}
+
+.resourceFullPath <- function(path, resource) {
+    fullpath <- .resourcePath(path, resource[["path"]])
+    if (!.isRemoteTarget(fullpath) && !file.exists(fullpath))
+        .resourceError(resource, "it is not in the package")
+    fullpath
+}
+
+.readParquetLayout <- function(fullpath, resource, ...) {
     switch(resource[["layout"]],
            "data_frame"            =,
            "embedding_table"       =,
@@ -483,7 +606,7 @@ function(path,
            "spatial_raster_ref"    = .readParquetRasterRef(fullpath, resource, ...),
            "spatial_label_coord"   = .readParquetArray(fullpath, resource, ...),
            "graph_edges"           = .readParquetGraphEdges(fullpath, resource, ...),
-           stop("unsupported layout: ", resource[["layout"]]))
+           stop("the layout '", resource[["layout"]], "' cannot be read as a resource"))
 }
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -612,6 +735,34 @@ function(path,
 ### Array objects
 ###
 
+.arrayDatacol <- function(resource) {
+    candidates <- .schema_datacols(resource[["schema"]])
+    if (length(candidates) == 1L)
+        return(candidates)
+    if ("value" %in% candidates)
+        return("value")
+    if (length(candidates) == 0L)
+        .resourceError(resource, "lists no column for its values")
+    .resourceError(resource, "lists these columns that could hold its values and none is ",
+                   "named 'value': ", paste(sprintf("'%s'", candidates), collapse = ", "))
+}
+
+#' @importFrom DuckDBDataFrame readParquetSchema
+.arrayValueType <- function(fullpath, resource, datacol) {
+    fields <- resource[["schema"]][["fields"]]
+    names(fields) <- vapply(fields, `[[`, character(1L), "name")
+    field_type <- fields[[datacol]][["type"]]
+    if (identical(field_type, "number"))
+        return("double")
+    if (identical(field_type, "integer")) {
+        stored <- tryCatch(readParquetSchema(fullpath)[[datacol]]$ToString(),
+                           error = function(e) NA_character_)
+        if (!is.na(stored) && grepl("^(u?int8|u?int16|int32)$", stored))
+            return("integer")
+    }
+    NULL
+}
+
 #' @importFrom DuckDBArray DuckDBArray DuckDBMatrix
 #' @importFrom stats setNames
 .readParquetArray <-
@@ -620,11 +771,14 @@ function(path,
          keycols = NULL,
          dimtbls = NULL, ...)
 {
+    schema <- resource[["schema"]]
+    key_names <- .schema_keycols(schema)
+    if (length(key_names) == 0L)
+        .resourceError(resource, "has no foreignKeys or sortOrder that name its index columns")
     if (is.null(keycols)) {
-        keycols <- .schema_keycols(resource[["schema"]])
-        fields <- resource[["schema"]][["fields"]]
+        fields <- schema[["fields"]]
         names(fields) <- vapply(fields, `[[`, character(1L), "name")
-        keycols <- lapply(fields[keycols], function(x) {
+        keycols <- lapply(fields[key_names], function(x) {
             if (is.null(x[["categories"]])) {
                 NULL
             } else {
@@ -634,20 +788,42 @@ function(path,
             }
         })
     }
-    # For arrays, the datacol is the single value column (all datacols from schema)
-    datacols <- .schema_datacols(resource[["schema"]])
-    datacol <- datacols[1L]  # Arrays have a single data column
-    
+    datacol <- .arrayDatacol(resource)
+    type <- .arrayValueType(path, resource, datacol)
+
     if (length(keycols) == 2L) {
-        DuckDBMatrix(path, datacol = datacol, keycols = keycols, dimtbls = dimtbls)
+        DuckDBMatrix(path, datacol = datacol, keycols = keycols, dimtbls = dimtbls,
+                     type = type)
     } else {
-        DuckDBArray(path, datacol = datacol, keycols = keycols, dimtbls = dimtbls)
+        DuckDBArray(path, datacol = datacol, keycols = keycols, dimtbls = dimtbls,
+                    type = type)
     }
 }
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 ### SummarizedExperiment objects
 ###
+
+#' @importFrom arrow open_dataset
+#' @importFrom dplyr all_of collect select
+.checkDenseKeys <- function(fullpath, resource, keycol) {
+    if (.isRemoteTarget(fullpath) || length(keycol) != 1L || is.na(keycol))
+        return(invisible(NULL))
+    keys <- tryCatch(collect(select(open_dataset(fullpath), all_of(keycol)))[[1L]],
+                     error = function(e) NULL)
+    if (is.null(keys))
+        return(invisible(NULL))
+    keys <- as.numeric(keys)
+    n <- length(keys)
+    if (anyNA(keys) || anyDuplicated(keys) || (n > 0L && (min(keys) != 1 || max(keys) != n)))
+        .resourceError(resource, "its key column '", keycol, "' must hold the integers 1 to ",
+                       n, ", each once, and it holds ",
+                       if (anyNA(keys)) "a missing value"
+                       else if (anyDuplicated(keys)) "a repeated value"
+                       else sprintf("values from %s to %s", format(min(keys)), format(max(keys))),
+                       ". The rows of the assays are found by these integers.")
+    invisible(NULL)
+}
 
 #' @importFrom DuckDBDataFrame DuckDBDataFrame
 #' @importFrom IRanges DataFrameList
@@ -662,15 +838,23 @@ function(path,
     # Dimension Resources
     feature_res <- resources[["features"]]
     sample_res <- resources[["samples"]]
+    missing_res <- c(if (is.null(feature_res)) "features",
+                     if (is.null(sample_res)) "samples")
+    if (length(missing_res))
+        .manifestError("a ", package[["model"]], " needs resources named 'features' and ",
+                       "'samples', and this has no ",
+                       paste(sprintf("'%s'", missing_res), collapse = " or "))
 
     # Dimension Tables
     fun <- function(res) {
         schema <- res[["schema"]]
         keycol <- .schema_keycols(schema)
+        fullpath <- .resourceFullPath(path, res)
+        .checkDenseKeys(fullpath, res, keycol[1L])
         pkey <- schema[["primaryKey"]]
         name <- if (!identical(pkey, keycol)) pkey else NULL
         partitions <- .schema_partitions(schema)
-        df <- DuckDBDataFrame(.resourcePath(path, res[["path"]]),
+        df <- DuckDBDataFrame(fullpath,
                               datacols = c(name, partitions),
                               keycol = keycol)
         df <- as.data.frame(df, optional = TRUE)
@@ -708,9 +892,12 @@ function(path,
                                   c("coord_array", "data_frame",
                                     "transposed_data_frame"))
     assays <- lapply(assay_res, function(res) {
-        # Assays are written transposed, so we need to transpose them back
-        t(.readParquetResource(path, res, keycol = rev(dimkeycols),
-                               dimtbls = dimtbls))
+        # Assays are written transposed, so we need to transpose them back. The
+        # resource is read first: an error inside the argument of t() comes back
+        # as a plain error of the S4 dispatch, without its class.
+        seed <- .readParquetResource(path, res, keycol = rev(dimkeycols),
+                                     dimtbls = dimtbls)
+        t(seed)
     })
     names(assays) <- vapply(assay_res, `[[`, character(1L), "name")
 
@@ -888,13 +1075,15 @@ function(mae, images, labels, points, shapes, imgData, spatialMap)
     # Subject Data
     subject_res <- resources[["subjects"]]
     if (is.null(subject_res)) {
-        stop("multi_assay_experiment requires a 'subjects' resource")
+        .manifestError("a multi_assay_experiment needs a resource named 'subjects' ",
+                       "for the subject data, and this has: ",
+                       paste(sprintf("'%s'", names(resources)), collapse = ", "))
     }
     subject_schema <- subject_res[["schema"]]
     index <- .schema_keycols(subject_schema)
     pkey <- subject_schema[["primaryKey"]]
     name <- if (!is.null(pkey) && !identical(pkey, index)) pkey else NULL
-    fullpath <- .resourcePath(path, subject_res[["path"]])
+    fullpath <- .resourceFullPath(path, subject_res)
     keycol <- .readParquetDataFrame(fullpath, resource = subject_res,
                                     datacols = name, keycol = index)
     keycol <- as.list(as.data.frame(keycol, optional = TRUE))
