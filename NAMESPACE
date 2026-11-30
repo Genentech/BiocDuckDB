@@ -254,6 +254,7 @@ importFrom(SummarizedExperiment,
 importFrom(arrow,
   Array,
   as_arrow_table,
+  open_dataset,
   write_dataset,
   write_parquet
 )

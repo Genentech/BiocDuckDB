@@ -112,6 +112,13 @@
             "$ref": "#/$defs/biocduckdb_field"
           }
         },
+        "partitioning": {
+          "oneOf": [
+            {"type": "array", "items": {"type": "string"}},
+            {"type": "string"}
+          ],
+          "description": "The columns of the dimension table that name the group of a row, which the partitioned files of an assay carry as hive directories (name=value). Written as an array of column names. A single string, as writeParquet() wrote before this was an array, is read as a one-element array."
+        },
         "sortOrder": {
           "type": "array",
           "description": "Physical row ordering (BiocDuckDB extension for optimized range queries)",
