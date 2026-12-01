@@ -1,3 +1,33 @@
+# BiocDuckDB 1.0.4
+
+## Bug fixes
+
+- `readParquet()` of a spatial package read the image or label of a raster from
+  the place that its `metadata.json` named, wherever that was: `file_path` of
+  `/etc/hosts` or `../../../x.png` made the reader hold a reference to that file,
+  because the path was tried against the working directory and the filesystem
+  root before the package, and the checks that the paths of the manifest have were
+  not applied to it. A package from another source could point the reader at any
+  file that it could read, to be opened by a later call. The reference of an image
+  (`file_path`) is a place in the directory of the raster and no other, as the
+  writer, which copies the image into that directory, always makes it, and a path
+  that leaves the directory, is absolute, has a drive or is a URL is an error of
+  class `biocduckdb_resource_error` that names the raster.
+- A `zarr_path` that is relative is a place in the directory of the raster, by
+  the same rules. An absolute `zarr_path`, which is what the writer records for a
+  Zarr store that is not in the package, is read as before, but only if it is a
+  Zarr store (a directory with `.zgroup`, `.zarray` or `zarr.json`): a path to a
+  file or to another kind of directory is a raster that is left out with a
+  warning that says so.
+- A relative path in `metadata.json` was looked for in the working directory
+  first, so the raster that was read depended on where R was started. It is only
+  looked for in the directory of the raster.
+- A `metadata.json` that is empty, is a directory or is not JSON is a classed
+  error that names the file (a `biocduckdb_resource_error`, or a
+  `biocduckdb_manifest_error` for invalid JSON), and one that gives a `file_path`
+  or `zarr_path` that is not a single path (a number, or an array of paths) says
+  so. It stopped on "'length = 2' in coercion to 'logical(1)'".
+
 # BiocDuckDB 1.0.3
 
 ## Significant changes

@@ -59,29 +59,57 @@ replaceSlots <- BiocGenerics:::replaceSlots
 ### Raster path references and COO labels
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-#' @importFrom jsonlite read_json write_json
+.isAbsoluteRasterPath <- function(p) {
+    grepl("^(/|[A-Za-z]:[/\\\\])", p) && !grepl("^[A-Za-z][A-Za-z0-9+.-]*://", p)
+}
+
+.isZarrStore <- function(p) {
+    dir.exists(p) && any(file.exists(file.path(p, c(".zgroup", ".zarray", "zarr.json"))))
+}
+
+.rasterReference <- function(path, p, resource, what, allow_absolute = FALSE) {
+    if (!(is.character(p) && length(p) == 1L && !is.na(p) && nzchar(p)))
+        .resourceError(resource, "its metadata.json has a '", what, "' that is not a path")
+    if (allow_absolute && .isAbsoluteRasterPath(p)) {
+        if (grepl("[[:cntrl:]]", p))
+            .resourceError(resource, "the path in '", what, "' has a control character")
+        return(p)
+    }
+    tryCatch(.checkResourcePath(p), biocduckdb_manifest_error = function(e)
+        .resourceError(resource, "its metadata.json has a '", what, "' that is not a path ",
+                       "inside the directory of the raster (", conditionMessage(e), ")"))
+    file.path(path, p)
+}
+
+.hasReference <- function(x) !is.null(x) && !(length(x) == 1L && is.na(x))
+
+#' @importFrom jsonlite write_json
 .readParquetRasterRef <- function(path, resource, ...) {
     meta_path <- file.path(path, "metadata.json")
     if (!file.exists(meta_path))
         return(list(path = path, resource = resource))
-    meta <- read_json(meta_path, simplifyVector = TRUE)
+    info <- file.info(meta_path, extra_cols = FALSE)
+    if (isTRUE(info[["isdir"]]) || is.na(info[["size"]]) || info[["size"]] == 0)
+        .resourceError(resource, "'metadata.json' is empty, or is not a regular file")
+    text <- readChar(meta_path, info[["size"]], useBytes = TRUE)
+    Encoding(text) <- "UTF-8"
+    meta <- .parseManifest(text, meta_path)
     nm <- meta[["name"]] %||% basename(path)
-    resolve <- function(p)
-        if (file.exists(p)) p else file.path(path, p)
     zp <- meta[["zarr_path"]]
-    if (!is.null(zp) && !is.na(zp)) {
-        zp <- resolve(zp)
-        if (!requireNamespace("ZarrArray", quietly = TRUE) || !file.exists(zp)) {
+    if (.hasReference(zp)) {
+        zp <- .rasterReference(path, zp, resource, "zarr_path", allow_absolute = TRUE)
+        if (!requireNamespace("ZarrArray", quietly = TRUE) || !.isZarrStore(zp)) {
             warning("raster '", nm, "' is left out: its Zarr store ", zp,
-                    if (file.exists(zp)) " needs the ZarrArray package"
+                    if (.isZarrStore(zp)) " needs the ZarrArray package"
+                    else if (file.exists(zp)) " is not a Zarr store"
                     else " does not exist", call. = FALSE)
             return(NULL)
         }
         return(ZarrArray::ZarrArray(zp))
     }
     fp <- meta[["file_path"]]
-    if (!is.null(fp) && !is.na(fp)) {
-        fp <- resolve(fp)
+    if (.hasReference(fp)) {
+        fp <- .rasterReference(path, fp, resource, "file_path")
         if (!requireNamespace("SpatialExperiment", quietly = TRUE) ||
                 !file.exists(fp)) {
             warning("raster '", nm, "' is left out: its image file ", fp,
