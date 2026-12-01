@@ -94,6 +94,23 @@ numbers that was written as a double is a double here, and one written as an
 integer is an integer, whatever width the file stores it in.
 }
 
+\section{Stamps}{
+
+A package that was written with revision 2 or later of the profile records,
+for each Parquet resource, the number of Parquet files it had (\code{parts})
+and the number of their rows (\code{rows}). \code{readParquet} compares the
+number of files with the files that it finds, since a file that was deleted,
+copied into the resource or added changes what every computation reads, with
+nothing in the data to show it: a missing entry of a sparse assay is the same
+as a zero. A difference is an error of class \code{biocduckdb_stamp_error},
+which names the files that do not look like the parts of a write. Set
+\code{options(BiocDuckDB.check_stamps = "warn")} to read the package with a
+warning, or \code{"off"} to read it as it is. The default is \code{"error"}.
+A package without stamps is read as before, and \code{\link{checkParquet}}
+checks the rows as well and reports every problem of a package. Packages on a
+remote path are not checked.
+}
+
 \section{What a package must hold}{
 
 The index columns of an assay are named by the \code{foreignKeys} of its
@@ -111,11 +128,18 @@ refused with an error of class \code{biocduckdb_manifest_error} or
   \item The names of the dimensions of an assay (\code{names(dimnames(x))})
     are the names of its index columns, \code{__feature__} and
     \code{__sample__}.
-  \item \code{sum(x)} and \code{max(x)} of a \code{DuckDBMatrix} can return 0
-    and \code{-Inf} on some machines (seen on macOS), when a warning from the
-    OpenMP runtime, \code{omp_pause_resource()}, is taken by DelayedArray for
-    an overflow. \code{sum(x, as.sparse = FALSE)} is correct, and so are
-    \code{colSums(x)} and \code{rowSums(x)}.
+  \item The rows of a \code{SingleCellExperiment} that was read cannot be
+    subset (\code{sce[1:5, ]}) while its row data is a lazy table. A
+    \code{SingleCellExperiment} keeps its row data as the \code{mcols} of its
+    \code{rowRanges}, and \code{GenomicRanges} does not allow \code{mcols}
+    that have row names, which a table with keys always has. Bring the row
+    data into memory first, which is small beside the assays:
+    \code{rowData(sce) <- as(rowData(sce), "DFrame")}. The assays stay lazy,
+    and subsetting the columns (\code{sce[, 1:5]}) works as it is.
+  \item \code{sum()}, \code{min()}, \code{max()} and \code{range()} of an
+    assay need DuckDBArray 1.1.3 or later. Before that they returned the
+    value for an empty array (a sum of 0, a maximum of \code{-Inf}) with no
+    message, and \code{colSums()} and \code{rowSums()} were right.
   \item DuckDB keeps downloaded extensions and secrets in \code{~/.duckdb}
     and says so when it first starts. The notice is not shown, and the
     directory is not used, when \code{options(duckdb.home = <directory>)} or

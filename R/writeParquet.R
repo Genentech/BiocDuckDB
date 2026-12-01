@@ -122,6 +122,19 @@
 #' \code{path} that holds files is an error. With \code{TRUE}, only a directory
 #' that is a package, with a \code{datapackage.json} and no entries that it does
 #' not list, is replaced.
+#' @param cluster_by For \code{Assays} objects, the name of an index column
+#' (\code{indexcols}) by which the entries of the array-like assays are sorted
+#' before they are written, as in \code{\link[DuckDBArray]{writeCoordArray}}.
+#' \code{assay_order} sets it for an experiment, from the names \code{"feature"}
+#' and \code{"sample"}. \code{NULL} keeps the order that the writer has.
+#' @param assay_order For \code{SummarizedExperiment} and
+#' \code{SingleCellExperiment} objects, how the entries of the assays are sorted
+#' in the files: \code{"feature"} puts the entries of a feature together, as the
+#' default does, and \code{"sample"} puts those of a sample together, which a read
+#' of some cells needs and then skips the files of the others. \code{NULL} (the
+#' default) leaves the order that the writer has. It applies to the assays of the
+#' experiment that is written, and not to its feature and sample tables or to the
+#' alternative experiments.
 #' @param package For experiment-level methods (\code{SummarizedExperiment},
 #' etc.), a list used to accumulate \code{datapackage.json} contents before
 #' writing. Primitive \code{data.frame} methods ignore this argument; capture
@@ -135,7 +148,15 @@
 #'     \code{layout} describes one resource within it.
 #'   \item \code{resources} - Accumulating list of resource entries, each
 #'     contributed by a primitive \code{writeParquet} method call.
+#'   \item \code{main_exp_name} - The main experiment of a
+#'     \code{SingleCellExperiment}.
+#'   \item \code{descriptor} - A named list of properties that describe the
+#'     package, as \code{title}, \code{description}, \code{version} and
+#'     \code{licenses}, recorded at the top of \code{datapackage.json}. See the
+#'     \code{descriptor} argument of \code{\link{writeDatapackage}} for the
+#'     properties.
 #' }
+#' An entry with another name is an error, where it used to be ignored.
 #' Callers should not normally set this; the default is supplied by each
 #' experiment method. Experiment methods accumulate \code{package[["resources"]]}
 #' within a single call and write \code{datapackage.json} at the end. Primitive
@@ -1620,6 +1641,7 @@ function(x,
          grid = defaultAutoGrid(COO_SparseArray(dim(x[[1L]]))),
          grid_suffix = "group__",
          dimension = "crossed",
+         cluster_by = NULL,
          ...)
 {
     # Write transpose of the assays
@@ -1651,7 +1673,7 @@ function(x,
                                        indexrefs = indexrefs, datacol = datacol,
                                        grid = grid, grid_suffix = grid_suffix,
                                        name = nms_i, dimension = dimension,
-                                       ...))
+                                       cluster_by = cluster_by, ...))
         }
     }
 
@@ -1661,6 +1683,37 @@ function(x,
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 ### SummarizedExperiment objects
 ###
+
+.assayClusterBy <- function(assay_order, indexcols) {
+    if (is.null(assay_order)) {
+        return(NULL)
+    }
+    if (!(is.character(assay_order) && length(assay_order) == 1L &&
+          assay_order %in% c("feature", "sample"))) {
+        stop("'assay_order' must be NULL, \"feature\" or \"sample\"", call. = FALSE)
+    }
+    if (!.canClusterArrays()) {
+        stop("'assay_order' needs DuckDBArray 1.1.3 or later, whose writeCoordArray() ",
+             "sorts an array that is not a DuckDBArray", call. = FALSE)
+    }
+    indexcols[[match(assay_order, c("feature", "sample"))]]
+}
+
+.clusterState <- new.env(parent = emptyenv())
+
+#' @importFrom DuckDBArray writeCoordArray
+.canClusterArrays <- function() {
+    if (is.null(.clusterState[["ok"]])) {
+        dir <- tempfile("cluster")
+        on.exit(unlink(dir, recursive = TRUE))
+        .clusterState[["ok"]] <- tryCatch({
+            writeCoordArray(matrix(1, 2L, 2L, dimnames = list(c("1", "2"), c("1", "2"))),
+                            dir, indexcols = c("i", "j"), cluster_by = "i")
+            TRUE
+        }, error = function(e) FALSE)
+    }
+    .clusterState[["ok"]]
+}
 
 # TRUE only if x has a non-empty rowRanges -- is(x, "RangedSummarizedExperiment") alone
 # is TRUE for every SingleCellExperiment even with no ranges ever provided.
@@ -1687,11 +1740,15 @@ function(x,
                                        "summarized_experiment"),
                         resources = list()),
          overwrite = FALSE,
+         assay_order = NULL,
          ...)
 {
+    .checkPackageArg(package)
+    cluster_by <- .assayClusterBy(assay_order, indexcols)
     if (!.atomicState$active)
         return(.writePackage(path, overwrite, function(stage)
-            writeParquet(x, path = stage, indexcols = indexcols, package = package, ...)))
+            writeParquet(x, path = stage, indexcols = indexcols, package = package,
+                         assay_order = assay_order, ...)))
     rownames(x) <- .dimensionNames(rownames(x), nrow(x), "row")
     colnames(x) <- .dimensionNames(colnames(x), ncol(x), "column")
 
@@ -1732,7 +1789,7 @@ function(x,
     resources <- callGeneric(x@assays, path = path,
                              indexcols = indexcols, indexrefs = indexrefs,
                              grid = grid, grid_suffix = grid_suffix,
-                             dimension = "crossed", ...)
+                             dimension = "crossed", cluster_by = cluster_by, ...)
     package[["resources"]] <- c(package[["resources"]], resources)
 
     # Metadata — recursive JSON vs Parquet dispatch
@@ -1743,7 +1800,8 @@ function(x,
                      resources = c(package[["resources"]], ser$resources),
                      path = path,
                      main_exp_name = package[["main_exp_name"]],
-                     annotations = ser[["annotations"]])
+                     annotations = ser[["annotations"]],
+                     descriptor = package[["descriptor"]])
 
     invisible(NULL)
 })
@@ -1793,11 +1851,15 @@ function(x,
          package = list(model = "single_cell_experiment",
                         resources = list()),
          overwrite = FALSE,
+         assay_order = NULL,
          ...)
 {
+    .checkPackageArg(package)
+    .assayClusterBy(assay_order, indexcols)
     if (!.atomicState$active)
         return(.writePackage(path, overwrite, function(stage)
-            writeParquet(x, path = stage, indexcols = indexcols, package = package, ...)))
+            writeParquet(x, path = stage, indexcols = indexcols, package = package,
+                         assay_order = assay_order, ...)))
     rownames(x) <- .dimensionNames(rownames(x), nrow(x), "row")
     colnames(x) <- .dimensionNames(colnames(x), ncol(x), "column")
 
@@ -1927,7 +1989,8 @@ function(x,
     # Main Experiment Name
     package[["main_exp_name"]] <- mainExpName(x)
 
-    callNextMethod(x, path = path, indexcols = indexcols, package = package, ...)
+    callNextMethod(x, path = path, indexcols = indexcols, package = package,
+                   assay_order = assay_order, ...)
 
     invisible(NULL)
 })
@@ -1991,6 +2054,7 @@ function(x,
          overwrite = FALSE,
          ...)
 {
+    .checkPackageArg(package)
     if (!.atomicState$active)
         return(.writePackage(path, overwrite, function(stage)
             writeParquet(x, path = stage, indexcols = indexcols, package = package, ...)))
@@ -2025,7 +2089,8 @@ function(x,
     writeDatapackage(model = package[["model"]],
                      resources = c(package[["resources"]], ser$resources),
                      path = path,
-                     annotations = ser[["annotations"]])
+                     annotations = ser[["annotations"]],
+                     descriptor = package[["descriptor"]])
 
     invisible(NULL)
 })
@@ -2140,6 +2205,7 @@ function(x,
          overwrite = FALSE,
          ...)
 {
+    .checkPackageArg(package)
     if (!.atomicState$active)
         return(.writePackage(path, overwrite, function(stage)
             writeParquet(x, path = stage, indexcols = indexcols, package = package, ...)))

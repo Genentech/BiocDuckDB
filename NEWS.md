@@ -1,3 +1,70 @@
+# BiocDuckDB 1.1.3
+
+## Significant changes
+
+- A package records what each Parquet resource held when it was written: its
+  number of Parquet files (`parts`) and the number of their rows (`rows`), and
+  the manifest has a `writer` block with the name and version of the writer and
+  the `format_revision` of the profile that it follows (revision 2, which adds
+  these; a package without a `writer` follows revision 1, before them). The
+  numbers are counted from the files on disk each time the manifest is written
+  and never copied from an earlier manifest, so a resource that was appended to
+  or replaced is counted as it is. The profile defines the properties and the
+  revisions. A resource whose directory has a `_INCOMPLETE` marker or no Parquet
+  file is an error at `writeDatapackage()`, and a resource whose files are not
+  there is written without stamps.
+- `readParquet()` compares the number of Parquet files of each resource with the
+  files that it finds, and an error of class `biocduckdb_stamp_error` says that
+  the package changed after it was written: a file that was deleted, copied into
+  the resource, or added (the files that do not look like the parts of a write
+  are named, with the writer of the package). Such a difference changes every
+  number computed from the package, with nothing in the data to show it, since a
+  missing entry of a sparse assay is the same as a zero. The files that are counted
+  are the files that DuckDB reads, hidden names included. `options(BiocDuckDB.check_stamps
+  = "warn")` makes it a warning and `"off"` reads the package as it is. A package
+  without stamps is read as before.
+
+## New features
+
+- `checkParquet(path, deep = FALSE)` checks a package and reports instead of
+  raising: the manifest, `_INCOMPLETE` markers, entries that the manifest does not
+  list, the writer and revision, resources that are missing, the number of parts and,
+  from the Parquet footers, of rows, a part that is not Parquet, stamps that were
+  removed from a package of revision 2, and the columns of each table. With
+  `deep = TRUE` it also checks the keys of the features and samples. Nested
+  experiments are checked as packages of their own.
+- `writeParquet()` of a `SummarizedExperiment` or `SingleCellExperiment` takes
+  `assay_order`, `"feature"` or `"sample"`, which sorts the entries of the assays
+  by that axis: a read of some cells skips the files of the others when the entries
+  of a cell are together. The default is the order that there was. It applies to
+  the assays only, where `cluster_by` in `...` was passed to every table and
+  stopped on the first one.
+- `writeDatapackage()` takes `descriptor`, a named list of the properties that
+  describe a package (`name`, `title`, `description`, `version`, `homepage`,
+  `keywords`, `licenses`, `contributors` and a few others), recorded at the top
+  of the manifest. The writers of an experiment take it as `package$descriptor`.
+  Any other property is an error.
+
+## Changes
+
+- The `package` argument of the writers of an experiment has the entries
+  `model`, `resources`, `main_exp_name` and `descriptor`. An entry with another
+  name was ignored, and is now an error that names it.
+- The keys of the `features` and `samples` tables are counted by DuckDB over the
+  files that a read uses, and the key column is not read into R. The arrow reader
+  that did it skipped the files whose names begin with `_` or `.`, which DuckDB
+  reads.
+- The redaction of a URL in a message is that of DuckDBDataFrame
+  (`redactSecrets()`), and this package no longer has a copy.
+
+## Documentation
+
+- `?readParquet` has sections on the stamps and on the rows of a
+  `SingleCellExperiment` that cannot be subset while its row data is lazy, with
+  the way around it: `rowData(sce) <- as(rowData(sce), "DFrame")`. The note that
+  `sum(x)` of an assay can be 0 is replaced by one that says that it needs
+  DuckDBArray 1.1.3.
+
 # BiocDuckDB 1.1.2
 
 ## Significant changes

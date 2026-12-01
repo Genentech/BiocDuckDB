@@ -77,6 +77,21 @@
 #' numbers that was written as a double is a double here, and one written as an
 #' integer is an integer, whatever width the file stores it in.
 #'
+#' @section Stamps:
+#' A package that was written with revision 2 or later of the profile records,
+#' for each Parquet resource, the number of Parquet files it had (\code{parts})
+#' and the number of their rows (\code{rows}). \code{readParquet} compares the
+#' number of files with the files that it finds, since a file that was deleted,
+#' copied into the resource or added changes what every computation reads, with
+#' nothing in the data to show it: a missing entry of a sparse assay is the same
+#' as a zero. A difference is an error of class \code{biocduckdb_stamp_error},
+#' which names the files that do not look like the parts of a write. Set
+#' \code{options(BiocDuckDB.check_stamps = "warn")} to read the package with a
+#' warning, or \code{"off"} to read it as it is. The default is \code{"error"}.
+#' A package without stamps is read as before, and \code{\link{checkParquet}}
+#' checks the rows as well and reports every problem of a package. Packages on a
+#' remote path are not checked.
+#'
 #' @section What a package must hold:
 #' The index columns of an assay are named by the \code{foreignKeys} of its
 #' resource, and the column of its values is the one that is not an index, or
@@ -91,11 +106,18 @@
 #'   \item The names of the dimensions of an assay (\code{names(dimnames(x))})
 #'     are the names of its index columns, \code{__feature__} and
 #'     \code{__sample__}.
-#'   \item \code{sum(x)} and \code{max(x)} of a \code{DuckDBMatrix} can return 0
-#'     and \code{-Inf} on some machines (seen on macOS), when a warning from the
-#'     OpenMP runtime, \code{omp_pause_resource()}, is taken by DelayedArray for
-#'     an overflow. \code{sum(x, as.sparse = FALSE)} is correct, and so are
-#'     \code{colSums(x)} and \code{rowSums(x)}.
+#'   \item The rows of a \code{SingleCellExperiment} that was read cannot be
+#'     subset (\code{sce[1:5, ]}) while its row data is a lazy table. A
+#'     \code{SingleCellExperiment} keeps its row data as the \code{mcols} of its
+#'     \code{rowRanges}, and \code{GenomicRanges} does not allow \code{mcols}
+#'     that have row names, which a table with keys always has. Bring the row
+#'     data into memory first, which is small beside the assays:
+#'     \code{rowData(sce) <- as(rowData(sce), "DFrame")}. The assays stay lazy,
+#'     and subsetting the columns (\code{sce[, 1:5]}) works as it is.
+#'   \item \code{sum()}, \code{min()}, \code{max()} and \code{range()} of an
+#'     assay need DuckDBArray 1.1.3 or later. Before that they returned the
+#'     value for an empty array (a sum of 0, a maximum of \code{-Inf}) with no
+#'     message, and \code{colSums()} and \code{rowSums()} were right.
 #'   \item DuckDB keeps downloaded extensions and secrets in \code{~/.duckdb}
 #'     and says so when it first starts. The notice is not shown, and the
 #'     directory is not used, when \code{options(duckdb.home = <directory>)} or
@@ -225,6 +247,9 @@ function(path,
          ...)
 {
     .validateDatapackage(package)
+    previous <- .readState[["writer"]]
+    .readState[["writer"]] <- package[["writer"]]
+    on.exit(.readState[["writer"]] <- previous, add = TRUE)
     if (!is.null(model) && (!is.character(model) || length(model) != 1L || is.na(model)))
         .manifestError("'model' must be a string")
     if (is.null(model) || !(model %in% .READABLE_MODELS))
@@ -247,15 +272,6 @@ function(path,
               "spatial_shapes", "spatial_raster_ref", "spatial_label_coord",
               "spatial_element_registry", "nested_data_frame", "nested_experiment")
 
-.redactUrl <- function(x) {
-    keys <- paste0("X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|",
-                   "X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|Signature|",
-                   "sig|sv|se|sp|token|access_token|sas_token|api_key|apikey|key")
-    x <- gsub("(://)[^/@[:space:]'\"]+@", "\\1***@", x, perl = TRUE)
-    gsub(sprintf("((?:[?&]|\\[\\?\\])(?:%s)=)[^&[:space:]'\"]*", keys),
-         "\\1***", x, perl = TRUE, ignore.case = TRUE)
-}
-
 .parseManifest <- function(text, where) {
     tryCatch(fromJSON(text, simplifyVector = TRUE, simplifyDataFrame = FALSE,
                       simplifyMatrix = FALSE),
@@ -266,13 +282,13 @@ function(path,
 
 #' @importFrom jsonlite fromJSON
 #' @importFrom DBI dbGetQuery
-#' @importFrom DuckDBDataFrame acquireDuckDBConn configureCloud
+#' @importFrom DuckDBDataFrame acquireDuckDBConn configureCloud redactSecrets
 .readDatapackage <- function(path) {
     dp <- file.path(path, "datapackage.json")
     remote <- is.character(path) && length(path) == 1L && !is.na(path) &&
         grepl("^(s3|gs|gcs|az|azure|abfss|r2|http|https)://", path)
     if (remote) {
-        shown <- .redactUrl(dp)
+        shown <- redactSecrets(dp)
         res <- tryCatch({
             conn <- acquireDuckDBConn()
             configureCloud(conn)
@@ -280,7 +296,7 @@ function(path,
                 "SELECT content FROM read_text('%s')", gsub("'", "''", dp)))
         }, error = function(e) {
             stop("could not read remote datapackage.json at '", shown, "': ",
-                 sub("\n.*$", "", .redactUrl(conditionMessage(e))), call. = FALSE)
+                 sub("\n.*$", "", redactSecrets(conditionMessage(e))), call. = FALSE)
         })
         if (nrow(res) == 0L || is.na(res[["content"]][[1L]])) {
             stop("could not read remote datapackage.json at '", shown, "'")
@@ -560,11 +576,11 @@ function(path,
     SimpleList(out)
 }
 
-.resourceError <- function(resource, ..., parent = NULL) {
+.resourceError <- function(resource, ..., parent = NULL, class = NULL) {
     classes <- if (is.null(parent)) character() else
         setdiff(class(parent), c("error", "condition", "biocduckdb_resource_error"))
     stop(structure(
-        class = c("biocduckdb_resource_error", classes, "error", "condition"),
+        class = c(class, "biocduckdb_resource_error", classes, "error", "condition"),
         list(message = paste0("resource '", resource[["name"]], "' (", resource[["path"]],
                               "): ", ...),
              call = NULL, parent = parent)))
@@ -589,7 +605,86 @@ function(path,
     fullpath <- .resourcePath(path, resource[["path"]])
     if (!.isRemoteTarget(fullpath) && !file.exists(fullpath))
         .resourceError(resource, "it is not in the package")
+    .checkStamps(fullpath, resource)
     fullpath
+}
+
+### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+### Stamps: what a resource held when it was written
+###
+
+.readState <- new.env(parent = emptyenv())
+
+.isUsualPartName <- function(files) {
+    grepl("^(part|data)[-_]?[0-9]*[.](parquet|pq|parq)$", basename(files),
+          ignore.case = TRUE)
+}
+
+.checkStampsMode <- function() {
+    mode <- getOption("BiocDuckDB.check_stamps", "error")
+    if (!(is.character(mode) && length(mode) == 1L && !is.na(mode) &&
+          mode %in% c("error", "warn", "off"))) {
+        stop("option 'BiocDuckDB.check_stamps' must be \"error\", \"warn\" or \"off\"",
+             call. = FALSE)
+    }
+    mode
+}
+
+.stampMessage <- function(fullpath, resource, found, hint = TRUE) {
+    stamped <- resource[["parts"]]
+    msg <- sprintf("it has %d Parquet file%s and was written with %d, so the package changed after it was written",
+                   length(found), if (length(found) == 1L) "" else "s", as.integer(stamped))
+    if (length(found) < stamped) {
+        msg <- paste0(msg, " (a file was deleted, or was not copied)")
+    } else {
+        rel <- substring(found, nchar(fullpath) + 2L)
+        odd <- rel[!.isUsualPartName(found)]
+        msg <- paste0(msg, " (a file was added or copied",
+                      if (length(odd))
+                          paste0(": ", paste(sprintf("'%s'", head(odd, 5L)), collapse = ", "),
+                                 if (length(odd) > 5L) ", ..."),
+                      ")")
+    }
+    w <- .readState[["writer"]]
+    if (is.list(w) && !is.null(w[["name"]])) {
+        msg <- paste0(msg, ". The package was last written by ", w[["name"]],
+                      if (!is.null(w[["version"]])) paste0(" ", w[["version"]]))
+    }
+    if (hint) {
+        msg <- paste0(msg, ". Set options(BiocDuckDB.check_stamps = \"off\") to read it as it is")
+    }
+    msg
+}
+
+#' @importFrom DuckDBDataFrame parquetPartFiles
+.checkStamps <- function(fullpath, resource) {
+    mode <- .checkStampsMode()
+    if (mode == "off" || .isRemoteTarget(fullpath) ||
+        !identical(resource[["format"]], "parquet")) {
+        return(invisible(NULL))
+    }
+    stamped <- resource[["parts"]]
+    if (is.null(stamped)) {
+        return(invisible(NULL))   # a package without stamps: an older writer
+    }
+    if (!(is.numeric(stamped) && length(stamped) == 1L && !is.na(stamped) && stamped >= 0)) {
+        .manifestError("resource '", resource[["name"]], "' has a 'parts' that is not a ",
+                       "non-negative number")
+    }
+    found <- parquetPartFiles(fullpath)
+    if (length(found) == stamped) {
+        return(invisible(NULL))
+    }
+    msg <- .stampMessage(fullpath, resource, found)
+    if (mode == "warn") {
+        warning(structure(
+            class = c("biocduckdb_stamp_warning", "warning", "condition"),
+            list(message = paste0("resource '", resource[["name"]], "' (", resource[["path"]],
+                                  "): ", msg),
+                 call = NULL)))
+        return(invisible(NULL))
+    }
+    .resourceError(resource, msg, class = "biocduckdb_stamp_error")
 }
 
 .readParquetLayout <- function(fullpath, resource, ...) {
@@ -804,24 +899,34 @@ function(path,
 ### SummarizedExperiment objects
 ###
 
-#' @importFrom arrow open_dataset
-#' @importFrom dplyr all_of collect select
+#' @importFrom dplyr collect n n_distinct summarize
+#' @importFrom DuckDBDataFrame DuckDBTable tblconn
 .checkDenseKeys <- function(fullpath, resource, keycol) {
     if (.isRemoteTarget(fullpath) || length(keycol) != 1L || is.na(keycol))
         return(invisible(NULL))
-    keys <- tryCatch(collect(select(open_dataset(fullpath), all_of(keycol)))[[1L]],
-                     error = function(e) NULL)
-    if (is.null(keys))
+    key <- as.name(keycol)
+    st <- tryCatch(
+        collect(summarize(tblconn(DuckDBTable(fullpath), select = FALSE),
+                          n = n(), lo = min(!!key, na.rm = TRUE), hi = max(!!key, na.rm = TRUE),
+                          distinct = n_distinct(!!key),
+                          missing = sum(as.integer(is.na(!!key)), na.rm = TRUE))),
+        error = function(e) NULL)
+    if (is.null(st) || nrow(st) != 1L)
         return(invisible(NULL))
-    keys <- as.numeric(keys)
-    n <- length(keys)
-    if (anyNA(keys) || anyDuplicated(keys) || (n > 0L && (min(keys) != 1 || max(keys) != n)))
+    n <- as.numeric(st[["n"]])
+    if (n == 0)
+        return(invisible(NULL))
+    lo <- as.numeric(st[["lo"]])
+    hi <- as.numeric(st[["hi"]])
+    if (as.numeric(st[["missing"]]) > 0 || as.numeric(st[["distinct"]]) != n || lo != 1 || hi != n) {
         .resourceError(resource, "its key column '", keycol, "' must hold the integers 1 to ",
-                       n, ", each once, and it holds ",
-                       if (anyNA(keys)) "a missing value"
-                       else if (anyDuplicated(keys)) "a repeated value"
-                       else sprintf("values from %s to %s", format(min(keys)), format(max(keys))),
+                       format(n, scientific = FALSE), ", each once, and it holds ",
+                       if (as.numeric(st[["missing"]]) > 0) "a missing value"
+                       else if (as.numeric(st[["distinct"]]) != n) "a repeated value"
+                       else sprintf("values from %s to %s", format(lo, scientific = FALSE),
+                                    format(hi, scientific = FALSE)),
                        ". The rows of the assays are found by these integers.")
+    }
     invisible(NULL)
 }
 

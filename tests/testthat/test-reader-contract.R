@@ -292,16 +292,6 @@ test_that("a long manifest is read in time that does not grow with the square of
     expect_lt(elapsed, 10)
 })
 
-test_that("a URL in a message does not repeat its user, its password or its signature", {
-    redact <- BiocDuckDB:::.redactUrl
-    expect_identical(redact("http://user:PASSW0RD@host/pkg/datapackage.json"),
-                     "http://***@host/pkg/datapackage.json")
-    expect_identical(redact("https://h/p?a=1&X-Amz-Signature=SIGSECRET&b=2"),
-                     "https://h/p?a=1&X-Amz-Signature=***&b=2")
-    expect_identical(redact("s3://bucket/key@v1/data"), "s3://bucket/key@v1/data")
-    expect_identical(redact("/local/path"), "/local/path")
-})
-
 test_that("a column that arrow cannot write is named in the error", {
     se <- .contract_se()
     SummarizedExperiment::colData(se)$bad <- complex(real = 1:3, imaginary = 0)

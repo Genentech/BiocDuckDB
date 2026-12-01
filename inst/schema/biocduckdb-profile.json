@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://bioconductor.org/packages/BiocDuckDB/profiles/2.0/biocduckdb.json",
   "title": "BiocDuckDB Data Package Profile",
-  "description": "A Frictionless Data Package profile for BiocDuckDB datasets. Extends the base Data Package spec v2.0 with Bioconductor-specific properties for single-cell and spatial genomics. Design principle: extensions are ADDITIVE ONLY — every BiocDuckDB-specific keyword (model, main_exp_name, annotations, dimension, layout, genomicCoords, graphEdges, sortOrder, arrayItem) is a NEW property the base spec ignores. No base Frictionless keyword is overridden with a value the base spec forbids, so writeParquet() output validates against the unmodified base Data Package profile. The conformance test (tests/testthat) enforces this by validating real output against the base spec.",
+  "description": "A Frictionless Data Package profile for BiocDuckDB datasets. Extends the base Data Package spec v2.0 with Bioconductor-specific properties for single-cell and spatial genomics. Design principle: extensions are ADDITIVE ONLY — every BiocDuckDB-specific keyword (model, main_exp_name, annotations, dimension, layout, genomicCoords, graphEdges, sortOrder, arrayItem, parts, rows, writer) is a NEW property the base spec ignores. No base Frictionless keyword is overridden with a value the base spec forbids, so writeParquet() output validates against the unmodified base Data Package profile. The conformance test (tests/testthat) enforces this by validating real output against the base spec. FORMAT REVISIONS (writer.format_revision, an integer that this profile owns; an engine adds a revision only when an older reader could misread a newer package): 1 = the format before stamps (a package with no writer block is revision 1); 2 = adds writer, and parts and rows on every resource whose format is parquet.",
   "type": "object",
   "allOf": [
     {
@@ -18,6 +18,15 @@
     "main_exp_name": {
       "type": "string",
       "description": "Main experiment name for SingleCellExperiment objects"
+    },
+    "writer": {
+      "type": "object",
+      "description": "Which software wrote the manifest. format_revision is an integer that this profile owns, not any engine, so a reader can tell what a package of that revision is expected to carry (see the revision table in the description of the profile). A reader that finds no stamps in a package whose format_revision is at or above the revision that introduced them knows that they were removed.",
+      "properties": {
+        "name": {"type": "string", "description": "The software that wrote the manifest."},
+        "version": {"type": "string", "description": "Its version. Informational."},
+        "format_revision": {"type": "integer", "minimum": 1, "description": "The revision of this profile that the package follows."}
+      }
     },
     "annotations": {
       "type": ["object", "null"],
@@ -95,6 +104,16 @@
             "nested_experiment"
           ],
           "description": "Physical storage pattern. Together with 'dimension', uniquely determines the R accessor and AnnData slot. See dispatch table in storage patterns documentation."
+        },
+        "parts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of Parquet files in the part-file set of the resource when it was written: every file with a Parquet extension (.parquet, .pq or .parq, in any case) at any depth under the resource path, whatever its name begins with, which is the set of files that a read of the directory uses. A reader compares it with the files that it finds, and a difference means that the package changed after it was written (a file was deleted, copied or added). On a resource whose format is parquet, from format_revision 2."
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total number of rows of the parts of the resource, summed from their Parquet footers when the resource was written. For a coord_array it is the number of stored entries. On a resource whose format is parquet, from format_revision 2."
         },
         "schema": {
           "$ref": "#/$defs/biocduckdb_table_schema"

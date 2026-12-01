@@ -117,7 +117,7 @@ function(blocks, path, dimension,
     resource <- NULL
     # In-progress marker (see the "Commit boundary" section in the docs): dropped
     # once part 0 has created the directory and removed on successful completion.
-    marker <- file.path(path, "_INCOMPLETE")
+    marker <- file.path(path, .INCOMPLETE)
     offset <- 0            # numeric (not 0L): a > 2^31-row resource overflows
     written <- 0L          # count of NON-EMPTY parts actually written
     part0_rows <- NA_real_ # rows in part 0, for the narrowing-floor warning

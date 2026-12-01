@@ -9,7 +9,8 @@ writeDatapackage(
   resources,
   path,
   main_exp_name = NULL,
-  annotations = NULL
+  annotations = NULL,
+  descriptor = NULL
 )
 }
 \arguments{
@@ -33,6 +34,15 @@ the \code{single_cell_experiment} reader). Omitted from the manifest when
 
 \item{annotations}{Optional list of non-relational metadata elements (as
 produced during metadata serialization). Omitted when \code{NULL}.}
+
+\item{descriptor}{Optional named list of top-level Frictionless Data Package
+properties to record: \code{name} (lower case letters, digits and
+\code{-_./}), \code{title}, \code{description}, \code{version},
+\code{homepage}, \code{created}, \code{id}, \code{image} (strings),
+\code{keywords} (a character vector), and \code{licenses},
+\code{contributors} and \code{sources} (lists of lists). Any other name is
+an error. These properties describe the package, and are not read back into
+an object.}
 }
 \value{
 Invisibly, the assembled package list that was written.
@@ -54,6 +64,23 @@ with \code{name}, \code{path}, \code{dimension}, \code{layout}, \code{format},
 by append/streaming parts (see \code{\link{writeParquet}}) can be accumulated
 and passed straight through. Descriptors are written verbatim otherwise; strip
 any private, non-Frictionless keys before calling.
+
+
+\strong{Stamps.} For each resource whose \code{format} is \code{"parquet"}
+and whose files are in \code{path}, the manifest records \code{parts}, the
+number of Parquet files of the resource (see
+\code{\link[DuckDBDataFrame]{parquetPartFiles}}), and \code{rows}, their
+total number of rows from the Parquet footers. They are always computed from
+the files on disk when the manifest is written, and are never copied from an
+earlier manifest, so a resource that was appended to or replaced is counted
+as it is. \code{\link{readParquet}} compares \code{parts} with the files that
+it finds, and \code{\link{checkParquet}} compares both. A resource whose
+directory holds a \code{_INCOMPLETE} marker, or no Parquet file, is an error,
+and a resource whose files are not in \code{path} is written without stamps.
+
+The manifest also has a \code{writer} block, with the name and version of
+this package and the \code{format_revision} of the profile that the package
+follows (see the profile for what each revision adds).
 }
 \examples{
 # Assemble a manifest from a hand-built resource descriptor.
