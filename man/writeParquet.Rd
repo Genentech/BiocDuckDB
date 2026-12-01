@@ -245,6 +245,7 @@ writeParquet(x, path, ...)
   grid = defaultAutoGrid(COO_SparseArray(dim(x[[1L]]))),
   grid_suffix = "group__",
   dimension = "crossed",
+  cluster_by = NULL,
   ...
 )
 
@@ -255,6 +256,7 @@ writeParquet(x, path, ...)
   package = list(model = ifelse(.hasRealRowRanges(x), "ranged_summarized_experiment",
     "summarized_experiment"), resources = list()),
   overwrite = FALSE,
+  assay_order = NULL,
   ...
 )
 
@@ -264,6 +266,7 @@ writeParquet(x, path, ...)
   indexcols = c("__feature__", "__sample__"),
   package = list(model = "single_cell_experiment", resources = list()),
   overwrite = FALSE,
+  assay_order = NULL,
   ...
 )
 
@@ -441,6 +444,12 @@ writes.}
 \item{part_digits}{Zero-padding width for \code{part} in the filename (e.g.
 \code{2L} yields \code{part-00.parquet}). Table methods (in-memory and lazy).}
 
+\item{cluster_by}{For \code{Assays} objects, the name of an index column
+(\code{indexcols}) by which the entries of the array-like assays are sorted
+before they are written, as in \code{\link[DuckDBArray]{writeCoordArray}}.
+\code{assay_order} sets it for an experiment, from the names \code{"feature"}
+and \code{"sample"}. \code{NULL} keeps the order that the writer has.}
+
 \item{package}{For experiment-level methods (\code{SummarizedExperiment},
 etc.), a list used to accumulate \code{datapackage.json} contents before
 writing. Primitive \code{data.frame} methods ignore this argument; capture
@@ -454,7 +463,15 @@ the return value on the first flat part and append later parts with
     \code{layout} describes one resource within it.
   \item \code{resources} - Accumulating list of resource entries, each
     contributed by a primitive \code{writeParquet} method call.
+  \item \code{main_exp_name} - The main experiment of a
+    \code{SingleCellExperiment}.
+  \item \code{descriptor} - A named list of properties that describe the
+    package, as \code{title}, \code{description}, \code{version} and
+    \code{licenses}, recorded at the top of \code{datapackage.json}. See the
+    \code{descriptor} argument of \code{\link{writeDatapackage}} for the
+    properties.
 }
+An entry with another name is an error, where it used to be ignored.
 Callers should not normally set this; the default is supplied by each
 experiment method. Experiment methods accumulate \code{package[["resources"]]}
 within a single call and write \code{datapackage.json} at the end. Primitive
@@ -470,6 +487,15 @@ fails leaves \code{path} as it was. With \code{FALSE}, the default, a
 \code{path} that holds files is an error. With \code{TRUE}, only a directory
 that is a package, with a \code{datapackage.json} and no entries that it does
 not list, is replaced.}
+
+\item{assay_order}{For \code{SummarizedExperiment} and
+\code{SingleCellExperiment} objects, how the entries of the assays are sorted
+in the files: \code{"feature"} puts the entries of a feature together, as the
+default does, and \code{"sample"} puts those of a sample together, which a read
+of some cells needs and then skips the files of the others. \code{NULL} (the
+default) leaves the order that the writer has. It applies to the assays of the
+experiment that is written, and not to its feature and sample tables or to the
+alternative experiments.}
 }
 \value{
 For primitive methods (\code{ANY}, \code{data.frame}, \code{DataFrame},
