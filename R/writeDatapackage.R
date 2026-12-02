@@ -292,7 +292,61 @@ function(model, resources, path, main_exp_name = NULL, annotations = NULL,
     NULL
 }
 
-.writePackage <- function(path, overwrite, write) {
+#' @importFrom dbplyr sql_render
+.readsFrom <- function(x) {
+    found <- character()
+    nodes <- 0L
+    walk <- function(o, depth) {
+        nodes <<- nodes + 1L
+        if (nodes > 20000L || depth > 12L) return(invisible(NULL))
+        if (inherits(o, "tbl_lazy")) {
+            sql <- tryCatch(as.character(sql_render(o)), error = function(e) "")
+            found <<- c(found, .quotedPaths(sql))
+        } else if (isS4(o)) {
+            for (nm in slotNames(o)) {
+                walk(tryCatch(slot(o, nm), error = function(e) NULL), depth + 1L)
+            }
+        } else if (is.list(o)) {
+            for (el in o) walk(el, depth + 1L)
+        }
+        invisible(NULL)
+    }
+    walk(x, 0L)
+    unique(found)
+}
+
+.quotedPaths <- function(sql) {
+    if (!length(sql) || !nzchar(sql[1L])) return(character())
+    pattern <- "read_parquet\\(\\s*(\\[\\s*(?:'(?:[^']|'')*'\\s*,?\\s*)+\\]|'(?:[^']|'')*')"
+    calls <- regmatches(sql, gregexpr(pattern, sql, perl = TRUE))[[1L]]
+    literals <- unlist(lapply(calls, function(cl)
+        regmatches(cl, gregexpr("'(?:[^']|'')*'", cl, perl = TRUE))[[1L]]))
+    if (!length(literals)) return(character())
+    literals <- gsub("''", "'", substr(literals, 2L, nchar(literals) - 1L), fixed = TRUE)
+    literals <- sub("[*].*$", "", literals)
+    gsub("\\[(.)\\]", "\\1", literals)
+}
+
+.isUnder <- function(p, root) {
+    p <- normalizePath(p, winslash = "/", mustWork = FALSE)
+    identical(p, root) || startsWith(p, paste0(sub("/$", "", root), "/"))
+}
+
+.checkNotReadFrom <- function(x, path) {
+    if (is.null(x)) return(invisible(NULL))
+    root <- normalizePath(path, winslash = "/", mustWork = FALSE)
+    hit <- Find(function(p) .isUnder(p, root), .readsFrom(x))
+    if (!is.null(hit)) {
+        .stopSuite("biocduckdb_overwrite_error",
+                   "'", path, "' is not replaced because the object being written reads ",
+                   "from it (it reads '", hit, "'). Replacing the files would change or ",
+                   "lose the values of the object. Write to a new path, then rename it ",
+                   "when the write is done.")
+    }
+    invisible(NULL)
+}
+
+.writePackage <- function(path, overwrite, write, x = NULL) {
     if (!isTRUE(overwrite) && !isFALSE(overwrite))
         stop("'overwrite' must be TRUE or FALSE", call. = FALSE)
     if (.atomicState$active || !is.character(path) || length(path) != 1L ||
@@ -311,6 +365,7 @@ function(model, resources, path, main_exp_name = NULL, annotations = NULL,
         why <- .whyNotReplaceable(path)
         if (!is.null(why))
             stop("'", path, "' is not replaced because ", why, ".", call. = FALSE)
+        .checkNotReadFrom(x, path)
     }
 
     parent <- dirname(path)
@@ -330,6 +385,7 @@ function(model, resources, path, main_exp_name = NULL, annotations = NULL,
 
     aside <- NULL
     if (existing) {
+        .checkNotReadFrom(x, path)   # the write can take long: look again before the swap
         aside <- tempfile(pattern = paste0(".", basename(path), ".old-"), tmpdir = parent)
         if (!file.rename(path, aside))
             stop("could not move '", path, "' aside; it is unchanged, and the new ",

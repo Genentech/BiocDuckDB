@@ -122,6 +122,57 @@ refused with an error of class \code{biocduckdb_manifest_error} or
 \code{biocduckdb_resource_error}, which names the resource.
 }
 
+\section{Conditions}{
+
+Every condition that BiocDuckDB signals on purpose has a specific class, then
+one of two roots, so that one handler can catch them all
+(\code{tryCatch(..., biocduckdb_error = ...)}).
+\describe{
+  \item{\code{biocduckdb_manifest_error}}{The \code{datapackage.json} is
+    missing, is not JSON, is not the shape that the reader walks, or
+    contradicts itself (a key names a field or a resource that is not there,
+    a model that needs resources that are not there). \code{checkParquet}
+    lists the same problems.}
+  \item{\code{biocduckdb_resource_error}}{A resource is not in the package,
+    cannot be read, or leads outside the package (a link). Names the
+    resource.}
+  \item{\code{biocduckdb_stamp_error}}{A resource has another number of
+    Parquet files than it was written with. A resource error. As a warning,
+    \code{biocduckdb_stamp_warning}, with \code{BiocDuckDB.check_stamps =
+    "warn"}.}
+  \item{\code{biocduckdb_overwrite_error}}{\code{writeParquet(overwrite =
+    TRUE)} of an object that reads from the package it would replace.}
+  \item{\code{biocduckdb_format_warning}}{The package follows a newer
+    revision of the profile than this version knows, or names another version
+    of the Data Package profile.}
+  \item{\code{biocduckdb_lossy_warning}}{A write left something out: a
+    metadata item, an image, rows that a stream did not deliver.}
+}
+The errors have the root \code{biocduckdb_error}, the warnings
+\code{biocduckdb_warning}.
+}
+
+\section{Troubleshooting}{
+
+\describe{
+  \item{"it has 3 Parquet files and was written with 1"}{Something was added to
+    or removed from a resource after the package was written. Find the file
+    that the message names. \code{checkParquet(path)} lists every difference.}
+  \item{"is a link that leads outside the package"}{A resource is a symbolic
+    link to a place that is not inside the package. Copy the data into the
+    package. A link to another place inside the package is read.}
+  \item{"is not replaced because the object being written reads from it"}{You
+    are writing an object that was read from \code{path} over \code{path}.
+    Write it to a new path and rename that.}
+  \item{a count that is wrong, with no message}{An array that holds a coordinate
+    twice counts it twice. \code{checkParquet(path, deep = TRUE)} looks for
+    that, and for keys that are not the integers 1 to n.}
+  \item{"names ... which is not in the fields"}{The manifest was edited, or
+    written by another tool: a key names a field or resource that it does not
+    have. Fix \code{datapackage.json}, or write the package again.}
+}
+}
+
 \section{Things that can surprise}{
 
 \itemize{

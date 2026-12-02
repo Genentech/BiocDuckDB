@@ -121,7 +121,12 @@
 #' fails leaves \code{path} as it was. With \code{FALSE}, the default, a
 #' \code{path} that holds files is an error. With \code{TRUE}, only a directory
 #' that is a package, with a \code{datapackage.json} and no entries that it does
-#' not list, is replaced.
+#' not list, is replaced. An object that was read from the package (a lazily
+#' read experiment, or a subset of one) is refused with an error of class
+#' \code{biocduckdb_overwrite_error}, since replacing the files would change
+#' or lose its values: write it to a new path, then rename it. Only the object
+#' being written is looked at, so another object that reads the package is
+#' not found.
 #' @param cluster_by For \code{Assays} objects, the name of an index column
 #' (\code{indexcols}) by which the entries of the array-like assays are sorted
 #' before they are written, as in \code{\link[DuckDBArray]{writeCoordArray}}.
@@ -586,11 +591,11 @@ function(x, path, ...)
                                 layout = "data_frame", ...),
                    silent = TRUE)
         if (inherits(res, "try-error")) {
-            warning("Skipping metadata item '", name, "' (class '",
-                    paste(class(x), collapse = "/"), "'): failed to write as ",
-                    "a tabular resource (", .metadataSkipDetail(res), "); it ",
-                    "will not be present in the read-back object's metadata().",
-                    call. = FALSE)
+            .warnSuite("biocduckdb_lossy_warning",
+                       "Skipping metadata item '", name, "' (class '",
+                       paste(class(x), collapse = "/"), "'): failed to write as ",
+                       "a tabular resource (", .metadataSkipDetail(res), "); it ",
+                       "will not be present in the read-back object's metadata().")
             return(list(value = NULL, resources = resources,
                         has_parquet = FALSE, skip = TRUE))
         }
@@ -636,11 +641,12 @@ function(x, path, ...)
                             dimension = "unbound", ...),
                silent = TRUE)
     if (inherits(res, "try-error")) {
-        warning("Skipping unsupported metadata item '", name, "' (class '",
-                paste(class(x), collapse = "/"), "'): not representable as ",
-                "JSON, a data frame, or an array-like object, so it cannot ",
-                "be written to Parquet; it will not be present in the ",
-                "read-back object's metadata().", call. = FALSE)
+        .warnSuite("biocduckdb_lossy_warning",
+                   "Skipping unsupported metadata item '", name, "' (class '",
+                   paste(class(x), collapse = "/"), "'): not representable as ",
+                   "JSON, a data frame, or an array-like object, so it cannot ",
+                   "be written to Parquet; it will not be present in the ",
+                   "read-back object's metadata().")
         return(list(value = NULL, resources = resources,
                     has_parquet = FALSE, skip = TRUE))
     }
@@ -1748,7 +1754,7 @@ function(x,
     if (!.atomicState$active)
         return(.writePackage(path, overwrite, function(stage)
             writeParquet(x, path = stage, indexcols = indexcols, package = package,
-                         assay_order = assay_order, ...)))
+                         assay_order = assay_order, ...), x))
     rownames(x) <- .dimensionNames(rownames(x), nrow(x), "row")
     colnames(x) <- .dimensionNames(colnames(x), ncol(x), "column")
 
@@ -1859,7 +1865,7 @@ function(x,
     if (!.atomicState$active)
         return(.writePackage(path, overwrite, function(stage)
             writeParquet(x, path = stage, indexcols = indexcols, package = package,
-                         assay_order = assay_order, ...)))
+                         assay_order = assay_order, ...), x))
     rownames(x) <- .dimensionNames(rownames(x), nrow(x), "row")
     colnames(x) <- .dimensionNames(colnames(x), ncol(x), "column")
 
@@ -2057,7 +2063,7 @@ function(x,
     .checkPackageArg(package)
     if (!.atomicState$active)
         return(.writePackage(path, overwrite, function(stage)
-            writeParquet(x, path = stage, indexcols = indexcols, package = package, ...)))
+            writeParquet(x, path = stage, indexcols = indexcols, package = package, ...), x))
     # Subject Data
     subj_res <- callGeneric(colData(x), path = file.path(path, "subjects"),
                             dimension = "sample", ...)
@@ -2208,7 +2214,7 @@ function(x,
     .checkPackageArg(package)
     if (!.atomicState$active)
         return(.writePackage(path, overwrite, function(stage)
-            writeParquet(x, path = stage, indexcols = indexcols, package = package, ...)))
+            writeParquet(x, path = stage, indexcols = indexcols, package = package, ...), x))
     pts <- MultiAssaySpatialExperiment::spatialPoints(x)
     shps <- MultiAssaySpatialExperiment::spatialShapes(x)
 
@@ -2356,14 +2362,16 @@ function(x,
                             png::writePNG(Y, target = img_filepath)
                             file.path("imgdata_images", img_filename)
                         } else {
-                            warning("png package not available; skipping image ", i)
+                            .warnSuite("biocduckdb_lossy_warning",
+                                       "png package not available; skipping image ", i)
                             NA_character_
                         }
                     } else {
                         NA_character_
                     }
                 }, error = function(e) {
-                    warning("Failed to save image ", i, ": ", e$message)
+                    .warnSuite("biocduckdb_lossy_warning",
+                               "Failed to save image ", i, ": ", e$message)
                     NA_character_
                 })
             }, character(1L))

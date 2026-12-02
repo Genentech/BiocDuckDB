@@ -1,0 +1,110 @@
+{
+  "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
+  "model": "summarized_experiment",
+  "resources": [
+    {
+      "name": "features",
+      "path": "features",
+      "dimension": "feature",
+      "layout": "data_frame",
+      "format": "parquet",
+      "mediatype": "application/vnd.apache.parquet",
+      "schema": {
+        "fields": [
+          {
+            "name": "__feature__",
+            "type": "integer",
+            "arrowType": "uint8"
+          },
+          {
+            "name": "__name__",
+            "type": "string"
+          },
+          {
+            "name": "symbol",
+            "type": "string"
+          }
+        ],
+        "sortOrder": [
+          {
+            "field": "__feature__",
+            "direction": "ascending"
+          }
+        ],
+        "primaryKey": "__name__"
+      }
+    },
+    {
+      "name": "samples",
+      "path": "samples",
+      "dimension": "sample",
+      "layout": "data_frame",
+      "format": "parquet",
+      "mediatype": "application/vnd.apache.parquet",
+      "schema": {
+        "fields": [
+          {
+            "name": "__sample__",
+            "type": "integer",
+            "arrowType": "uint8"
+          },
+          {
+            "name": "__name__",
+            "type": "string"
+          },
+          {
+            "name": "group",
+            "type": "string"
+          }
+        ],
+        "sortOrder": [
+          {
+            "field": "__sample__",
+            "direction": "ascending"
+          }
+        ],
+        "primaryKey": "__name__"
+      }
+    },
+    {
+      "name": "counts",
+      "path": "assay_counts",
+      "dimension": "crossed",
+      "layout": "coord_array",
+      "format": "parquet",
+      "mediatype": "application/vnd.apache.parquet",
+      "schema": {
+        "fields": [
+          {
+            "name": "__sample__",
+            "type": "integer"
+          },
+          {
+            "name": "__feature__",
+            "type": "integer"
+          },
+          {
+            "name": "value",
+            "type": "integer"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "fields": "__sample__",
+            "reference": {
+              "fields": "__sample__",
+              "resource": "samples"
+            }
+          },
+          {
+            "fields": "__feature__",
+            "reference": {
+              "fields": "__feature__",
+              "resource": "features"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
