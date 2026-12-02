@@ -12,7 +12,8 @@ checkParquet(path, deep = FALSE)
 \item{deep}{Logical. If \code{TRUE}, also reads the key column of the
 \code{features} and \code{samples} tables to check that its values are the
 integers 1 to n, each once, as \code{\link{readParquet}} does when it reads
-the package. \code{FALSE} does not read any column.}
+the package, and the index columns of each array to check that no coordinate
+is held twice. \code{FALSE} does not read any column.}
 }
 \value{
 An object of class \code{"checkParquet"}, a list with \code{path},
@@ -32,13 +33,24 @@ not data.
 The checks, and the \code{check} that names each:
 \describe{
   \item{\code{manifest}}{\code{datapackage.json} can be read and is the shape
-    that the readers walk.}
+    that the readers walk, and it does not contradict itself: a
+    \code{primaryKey} names a field of its resource, a foreign key names a
+    resource that is in the package, and the lists of fields, keys and sort
+    orders are lists of the right kind. \code{\link{readParquet}} refuses the
+    same package with the same message.}
   \item{\code{incomplete}}{No \code{_INCOMPLETE} marker, in the package or in
     a resource: a write that was not finished.}
   \item{\code{unlisted}}{Every entry at the top of the directory is the
     manifest or a resource that the manifest lists.}
   \item{\code{revision}}{The \code{writer} block, and whether this package
     knows the \code{format_revision} that the package follows.}
+  \item{\code{model}, \code{profile}}{The \code{model} is one that
+    \code{\link{readParquet}} builds an object for (information when it is
+    not: a model of one's own is read as a list of its resources, as does a
+    misspelt one), and \code{$schema} names version 2 of the Data Package
+    profile (a warning when it does not).}
+  \item{\code{links}}{A resource directory is not a link that leads outside
+    the package.}
   \item{\code{missing}}{Every resource that the manifest lists is in the
     package.}
   \item{\code{parts}, \code{rows}}{The number of Parquet files of a resource
@@ -55,6 +67,8 @@ The checks, and the \code{check} that names each:
     lists.}
   \item{\code{keys}}{With \code{deep = TRUE}, the keys of the \code{features}
     and \code{samples} tables.}
+  \item{\code{duplicates}}{With \code{deep = TRUE}, no coordinate of an array
+    (an assay) is held twice. Reads the index columns of the array.}
 }
 A nested experiment is checked as a package of its own, and its resources are
 named \code{<experiment>/<resource>}. A package on a remote path

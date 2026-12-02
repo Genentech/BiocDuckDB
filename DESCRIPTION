@@ -1,6 +1,6 @@
 Package: BiocDuckDB
-Version: 1.0.4
-Date: 2026-11-30
+Version: 1.0.5
+Date: 2026-12-01
 Title: Bioconductor DuckDB Integration and High-Level I/O
 Description:
     Integration package providing high-level Parquet I/O functions and optimized
@@ -111,7 +111,8 @@ Collate:
     'fieldtypes.R'
     'readParquet.R'
     'checkParquet.R'
+    'conditions.R'
     'loadIntoMemory.R'
     'writeParquet.R'
     'writeStreamingResource.R'
-Config/roxygen2/version: 8.1.1
+Config/roxygen2/version: 8.1.2

@@ -11,19 +11,31 @@
 #' @param deep Logical. If \code{TRUE}, also reads the key column of the
 #' \code{features} and \code{samples} tables to check that its values are the
 #' integers 1 to n, each once, as \code{\link{readParquet}} does when it reads
-#' the package. \code{FALSE} does not read any column.
+#' the package, and the index columns of each array to check that no coordinate
+#' is held twice. \code{FALSE} does not read any column.
 #'
 #' @details
 #' The checks, and the \code{check} that names each:
 #' \describe{
 #'   \item{\code{manifest}}{\code{datapackage.json} can be read and is the shape
-#'     that the readers walk.}
+#'     that the readers walk, and it does not contradict itself: a
+#'     \code{primaryKey} names a field of its resource, a foreign key names a
+#'     resource that is in the package, and the lists of fields, keys and sort
+#'     orders are lists of the right kind. \code{\link{readParquet}} refuses the
+#'     same package with the same message.}
 #'   \item{\code{incomplete}}{No \code{_INCOMPLETE} marker, in the package or in
 #'     a resource: a write that was not finished.}
 #'   \item{\code{unlisted}}{Every entry at the top of the directory is the
 #'     manifest or a resource that the manifest lists.}
 #'   \item{\code{revision}}{The \code{writer} block, and whether this package
 #'     knows the \code{format_revision} that the package follows.}
+#'   \item{\code{model}, \code{profile}}{The \code{model} is one that
+#'     \code{\link{readParquet}} builds an object for (information when it is
+#'     not: a model of one's own is read as a list of its resources, as does a
+#'     misspelt one), and \code{$schema} names version 2 of the Data Package
+#'     profile (a warning when it does not).}
+#'   \item{\code{links}}{A resource directory is not a link that leads outside
+#'     the package.}
 #'   \item{\code{missing}}{Every resource that the manifest lists is in the
 #'     package.}
 #'   \item{\code{parts}, \code{rows}}{The number of Parquet files of a resource
@@ -40,6 +52,8 @@
 #'     lists.}
 #'   \item{\code{keys}}{With \code{deep = TRUE}, the keys of the \code{features}
 #'     and \code{samples} tables.}
+#'   \item{\code{duplicates}}{With \code{deep = TRUE}, no coordinate of an array
+#'     (an assay) is held twice. Reads the index columns of the array.}
 #' }
 #' A nested experiment is checked as a package of its own, and its resources are
 #' named \code{<experiment>/<resource>}. A package on a remote path
@@ -176,18 +190,8 @@ print.checkParquet <- function(x, ...) {
                    if (length(unknown) > 5L) ", ..."))
     }
 
-    revision <- package[["writer"]][["format_revision"]]
-    if (is.null(revision)) {
-        add(NULL, "info", "revision",
-            "the manifest has no writer block, so the package follows revision 1, before stamps")
-    } else if (!is.numeric(revision) || length(revision) != 1L || is.na(revision)) {
-        add(NULL, "error", "revision", "'writer$format_revision' is not a number")
-        revision <- NULL
-    } else if (revision > .FORMAT_REVISION) {
-        add(NULL, "warning", "revision",
-            sprintf("the package follows revision %d of the profile, which this version of BiocDuckDB (revision %d) does not know",
-                    as.integer(revision), .FORMAT_REVISION))
-    }
+    revision <- .revisionStatus(package)[["revision"]]
+    out <- c(out, .manifestProblems(package))
 
     previous <- .readState[["writer"]]
     .readState[["writer"]] <- package[["writer"]]
@@ -205,6 +209,11 @@ print.checkParquet <- function(x, ...) {
     add <- function(...) out[[length(out) + 1L]] <<- .problem(name, ...)
     full <- file.path(path, res[["path"]])
 
+    inside <- tryCatch(.checkInsidePackage(path, full, res[["path"]]), error = function(e) e)
+    if (inherits(inside, "error")) {
+        add("error", "links", conditionMessage(inside))
+        return(out)
+    }
     if (identical(res[["layout"]], "nested_experiment")) {
         if (!dir.exists(full)) {
             add("error", "missing", paste0("'", res[["path"]], "' is not in the package"))
@@ -258,6 +267,9 @@ print.checkParquet <- function(x, ...) {
 
     if (isTRUE(res[["layout"]] %in% c("data_frame", "embedding_table", "nested_data_frame"))) {
         out <- c(out, .conditionsOf(.checkSchemaDrift(full, res), name, "columns"))
+    }
+    if (deep && identical(res[["layout"]], "coord_array")) {
+        out <- c(out, .conditionsOf(.checkDuplicateCoords(full, res), name, "duplicates"))
     }
     if (deep && name %in% c("features", "samples") && identical(res[["layout"]], "data_frame")) {
         keycol <- .schema_keycols(res[["schema"]])[1L]

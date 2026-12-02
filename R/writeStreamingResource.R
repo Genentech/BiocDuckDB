@@ -188,9 +188,10 @@ function(blocks, path, dimension,
     # deliver usually means a dropped block or an off-by-one (warning: an
     # unbound junction table can legitimately differ).
     if (!is.null(expected_rows) && offset != expected_rows) {
-        warning(sprintf("%s streamed %.0f rows but %d were expected (%+.0f).",
-                        basename(path), offset,
-                        expected_rows, offset - expected_rows), call. = FALSE)
+        .warnSuite("biocduckdb_lossy_warning",
+                   sprintf("%s streamed %.0f rows but %d were expected (%+.0f).",
+                           basename(path), offset,
+                           expected_rows, offset - expected_rows))
     }
 
     # Stamp the true row count onto the descriptor for downstream checks.

@@ -1,3 +1,50 @@
+# BiocDuckDB 1.0.5
+
+## Bug fixes
+
+- `writeParquet(x, path, overwrite = TRUE)` of an object that was read from
+  `path` (a lazily read experiment, or a subset of one) replaced the files that
+  the object reads, with no message: afterwards the object returned zeros, the
+  values of another column and the wrong `colData`. It is refused, before
+  anything is changed and again before the swap, with an error of class
+  `biocduckdb_overwrite_error` that says to write to a new path and rename it.
+  Only the object being written is searched (its lazy tables name the files they
+  read), so another object that reads the package is not found.
+- `readParquet()` and `checkParquet()` find what the manifest contradicts: a
+  `primaryKey` that names a field that is not there, a foreign key that names a
+  resource that is not there, a `schema` whose `fields`, `foreignKeys` or
+  `sortOrder` is not the shape that the reader walks, and a model that needs a
+  resource the package lacks. They were silent, or failed with
+  "In argument: `NA`" and "subscript out of bounds". The error names the resource
+  and the problem, with the class `biocduckdb_manifest_error`.
+- A package that follows a newer revision of the profile than this version
+  knows, or names another version of the Data Package profile in `$schema`, is
+  read with a warning of class `biocduckdb_format_warning`. Only
+  `checkParquet()` said so.
+- A resource directory that is a link to a place outside the package is
+  refused, by `readParquet()` and by `checkParquet()` (check `links`): the
+  package read what another package held, with no message, and `checkParquet()`
+  reported no error when the row counts were equal. A link that stays inside the
+  package is read, as is a package that is reached through a link. The parts of
+  a resource are not walked.
+
+## New features
+
+- `checkParquet(deep = TRUE)` checks that no coordinate of an array is held
+  twice (check `duplicates`), which is what an append written with an
+  overlapping `offset` produces, and names one of the coordinates.
+- `checkParquet()` reports a `model` that `readParquet()` builds no object for
+  as information (a model of one's own reads as a list of its resources, as it
+  always did, and the reader does not warn).
+- The conditions of the package have two roots, `biocduckdb_error` and
+  `biocduckdb_warning`, so that one handler catches them all. What a write leaves
+  out (a metadata item, an image, rows that a stream did not deliver) is a
+  warning of class `biocduckdb_lossy_warning`. The classes are listed in a
+  Conditions section of `?readParquet`, with a Troubleshooting section.
+- The tests have a museum, `tests/testthat/museum`: frozen packages of
+  revision 1 (before stamps) and revision 2, that every version of the reader
+  has to read as they are.
+
 # BiocDuckDB 1.0.4
 
 ## Bug fixes

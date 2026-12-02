@@ -101,6 +101,53 @@
 #' refused with an error of class \code{biocduckdb_manifest_error} or
 #' \code{biocduckdb_resource_error}, which names the resource.
 #'
+#' @section Conditions:
+#' Every condition that BiocDuckDB signals on purpose has a specific class, then
+#' one of two roots, so that one handler can catch them all
+#' (\code{tryCatch(..., biocduckdb_error = ...)}).
+#' \describe{
+#'   \item{\code{biocduckdb_manifest_error}}{The \code{datapackage.json} is
+#'     missing, is not JSON, is not the shape that the reader walks, or
+#'     contradicts itself (a key names a field or a resource that is not there,
+#'     a model that needs resources that are not there). \code{checkParquet}
+#'     lists the same problems.}
+#'   \item{\code{biocduckdb_resource_error}}{A resource is not in the package,
+#'     cannot be read, or leads outside the package (a link). Names the
+#'     resource.}
+#'   \item{\code{biocduckdb_stamp_error}}{A resource has another number of
+#'     Parquet files than it was written with. A resource error. As a warning,
+#'     \code{biocduckdb_stamp_warning}, with \code{BiocDuckDB.check_stamps =
+#'     "warn"}.}
+#'   \item{\code{biocduckdb_overwrite_error}}{\code{writeParquet(overwrite =
+#'     TRUE)} of an object that reads from the package it would replace.}
+#'   \item{\code{biocduckdb_format_warning}}{The package follows a newer
+#'     revision of the profile than this version knows, or names another version
+#'     of the Data Package profile.}
+#'   \item{\code{biocduckdb_lossy_warning}}{A write left something out: a
+#'     metadata item, an image, rows that a stream did not deliver.}
+#' }
+#' The errors have the root \code{biocduckdb_error}, the warnings
+#' \code{biocduckdb_warning}.
+#'
+#' @section Troubleshooting:
+#' \describe{
+#'   \item{"it has 3 Parquet files and was written with 1"}{Something was added to
+#'     or removed from a resource after the package was written. Find the file
+#'     that the message names. \code{checkParquet(path)} lists every difference.}
+#'   \item{"is a link that leads outside the package"}{A resource is a symbolic
+#'     link to a place that is not inside the package. Copy the data into the
+#'     package. A link to another place inside the package is read.}
+#'   \item{"is not replaced because the object being written reads from it"}{You
+#'     are writing an object that was read from \code{path} over \code{path}.
+#'     Write it to a new path and rename that.}
+#'   \item{a count that is wrong, with no message}{An array that holds a coordinate
+#'     twice counts it twice. \code{checkParquet(path, deep = TRUE)} looks for
+#'     that, and for keys that are not the integers 1 to n.}
+#'   \item{"names ... which is not in the fields"}{The manifest was edited, or
+#'     written by another tool: a key names a field or resource that it does not
+#'     have. Fix \code{datapackage.json}, or write the package again.}
+#' }
+#'
 #' @section Things that can surprise:
 #' \itemize{
 #'   \item The names of the dimensions of an assay (\code{names(dimnames(x))})
@@ -247,6 +294,7 @@ function(path,
          ...)
 {
     .validateDatapackage(package)
+    .warnManifest(package)
     previous <- .readState[["writer"]]
     .readState[["writer"]] <- package[["writer"]]
     on.exit(.readState[["writer"]] <- previous, add = TRUE)
@@ -325,8 +373,7 @@ function(path,
 ###
 
 .manifestError <- function(...) {
-    stop(structure(class = c("biocduckdb_manifest_error", "error", "condition"),
-                   list(message = paste0("invalid datapackage.json: ", ...), call = NULL)))
+    .stopSuite("biocduckdb_manifest_error", "invalid datapackage.json: ", ...)
 }
 
 .validateDatapackage <- function(package) {
@@ -338,8 +385,10 @@ function(path,
     if (!is.null(model) && !(is.character(model) && length(model) == 1L && !is.na(model)))
         .manifestError("'model' must be a string")
     resources <- package[["resources"]]
-    if (is.null(resources))
+    if (is.null(resources)) {
+        .raiseManifestProblems(package)
         return(invisible(package))
+    }
     if (!is.list(resources))
         .manifestError("'resources' must be an array")
     for (i in seq_along(resources)) {
@@ -368,7 +417,174 @@ function(path,
     if (length(dup))
         .manifestError("these resources have the same name: ",
                        paste(sprintf("'%s'", head(dup, 5L)), collapse = ", "))
+    .raiseManifestProblems(package)
     invisible(package)
+}
+
+.manifestProblem <- function(resource, level, check, message) {
+    list(resource = if (is.null(resource)) NA_character_ else resource,
+         level = level, check = check, message = message)
+}
+
+.isString <- function(x) is.character(x) && length(x) == 1L && !is.na(x)
+
+.revisionStatus <- function(package) {
+    problems <- list()
+    add <- function(level, message)
+        problems[[length(problems) + 1L]] <<- .manifestProblem(NULL, level, "revision", message)
+    writer <- package[["writer"]]
+    revision <- NULL
+    if (!is.null(writer) && !(is.list(writer) && !is.data.frame(writer))) {
+        add("error", "'writer' must be an object")
+    } else {
+        revision <- writer[["format_revision"]]
+        if (is.null(revision)) {
+            add("info", "the manifest has no writer block, so the package follows revision 1, before stamps")
+        } else if (!is.numeric(revision) || length(revision) != 1L || is.na(revision)) {
+            add("error", "'writer$format_revision' is not a number")
+            revision <- NULL
+        } else if (revision > .FORMAT_REVISION) {
+            add("warning",
+                sprintf("the package follows revision %d of the profile, which this version of BiocDuckDB (revision %d) does not know, so it may hold something that is not read as it was meant",
+                        as.integer(revision), .FORMAT_REVISION))
+        }
+    }
+    list(revision = revision, problems = problems)
+}
+
+.manifestProblems <- function(package) {
+    out <- .revisionStatus(package)[["problems"]]
+    add <- function(resource, level, check, message)
+        out[[length(out) + 1L]] <<- .manifestProblem(resource, level, check, message)
+
+    model <- package[["model"]]
+    if (.isString(model) && !(model %in% .READABLE_MODELS)) {
+        # information, not a warning: a model of one's own is supported, and reads as a list
+        add(NULL, "info", "model",
+            sprintf("the model '%s' is not one that readParquet() builds an object for (%s), so the package is read as a list of its resources. That is as intended for a model of your own, and what a misspelt one of these names gets",
+                    model, paste(.READABLE_MODELS, collapse = ", ")))
+    }
+    profile <- package[["$schema"]]
+    if (.isString(profile)) {
+        major <- regmatches(profile, regexec("/profiles/([0-9]+)[.]", profile))[[1L]]
+        if (length(major) == 2L && as.integer(major[2L]) != 2L) {
+            add(NULL, "warning", "profile",
+                sprintf("'$schema' names version %s of the Data Package profile, and BiocDuckDB writes and reads version 2",
+                        major[2L]))
+        }
+    }
+
+    resources <- package[["resources"]]
+    known <- if (is.list(resources))
+        vapply(resources, function(r) if (is.list(r) && .isString(r[["name"]])) r[["name"]] else NA_character_,
+               character(1L)) else character()
+
+    # What the model needs, said before what a missing resource leaves behind (a
+    # key that names it): the missing resource is the cause, the key the effect.
+    if (.isString(model)) {
+        needed <- switch(model,
+                         "summarized_experiment"        =,
+                         "ranged_summarized_experiment" =,
+                         "single_cell_experiment"       = c("features", "samples"),
+                         "multi_assay_experiment"       = "subjects",
+                         character())
+        absent <- setdiff(needed, known)
+        if (length(absent)) {
+            add(NULL, "error", "manifest",
+                if (identical(model, "multi_assay_experiment")) {
+                    paste0("a multi_assay_experiment needs a resource named 'subjects' for the ",
+                           "subject data, and this has: ",
+                           paste(sprintf("'%s'", known[!is.na(known)]), collapse = ", "))
+                } else {
+                    paste0("a ", model, " needs resources named 'features' and 'samples', and ",
+                           "this has no ", paste(sprintf("'%s'", absent), collapse = " or "))
+                })
+        }
+    }
+    if (!is.list(resources)) return(out)
+    for (r in resources) {
+        if (!is.list(r) || !.isString(r[["name"]])) next
+        name <- r[["name"]]
+        schema <- r[["schema"]]
+        if (is.null(schema)) next
+        if (!is.list(schema) || is.data.frame(schema)) {
+            add(name, "error", "manifest", "'schema' must be an object")
+            next
+        }
+        fields <- schema[["fields"]]
+        fieldnames <- NULL
+        if (!is.null(fields)) {
+            ok <- is.list(fields) && !is.data.frame(fields) &&
+                all(vapply(fields, function(f) is.list(f) && .isString(f[["name"]]), logical(1L)))
+            if (ok) {
+                fieldnames <- vapply(fields, `[[`, character(1L), "name")
+            } else {
+                add(name, "error", "manifest",
+                    "'schema$fields' must be an array of objects that each have a 'name' that is a string")
+            }
+        }
+        pkey <- schema[["primaryKey"]]
+        if (!is.null(pkey)) {
+            if (!is.character(pkey) || length(pkey) == 0L || anyNA(pkey)) {
+                add(name, "error", "manifest", "'schema$primaryKey' must be a string or an array of strings")
+            } else if (!is.null(fieldnames) && !all(pkey %in% fieldnames)) {
+                add(name, "error", "manifest",
+                    sprintf("'schema$primaryKey' names %s, which %s not in the fields of the resource",
+                            paste(sprintf("'%s'", setdiff(pkey, fieldnames)), collapse = ", "),
+                            if (length(setdiff(pkey, fieldnames)) == 1L) "is" else "are"))
+            }
+        }
+        sortOrder <- schema[["sortOrder"]]
+        if (!is.null(sortOrder) &&
+            !(is.list(sortOrder) && !is.data.frame(sortOrder) && length(sortOrder) > 0L &&
+              all(vapply(sortOrder, function(o) is.list(o) && .isString(o[["field"]]), logical(1L))))) {
+            add(name, "error", "manifest",
+                "'schema$sortOrder' must be a non-empty array of objects that each have a 'field' that is a string")
+        }
+        fks <- schema[["foreignKeys"]]
+        if (!is.null(fks)) {
+            ok <- is.list(fks) && !is.data.frame(fks) &&
+                all(vapply(fks, function(k) {
+                    is.list(k) && is.character(k[["fields"]]) && length(k[["fields"]]) > 0L &&
+                        (is.null(k[["reference"]]) || is.list(k[["reference"]]))
+                }, logical(1L)))
+            if (!ok) {
+                add(name, "error", "manifest",
+                    "'schema$foreignKeys' must be an array of objects that each have 'fields' and, if they have one, a 'reference' that is an object")
+            } else {
+                for (k in fks) {
+                    target <- k[["reference"]][["resource"]]
+                    if (.isString(target) && nzchar(target) && !(target %in% known)) {
+                        add(name, "error", "manifest",
+                            sprintf("a foreign key names the resource '%s', which is not in the package", target))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+.problemText <- function(p) {
+    if (is.na(p[["resource"]])) p[["message"]] else
+        sprintf("resource '%s': %s", p[["resource"]], p[["message"]])
+}
+
+.raiseManifestProblems <- function(package) {
+    errs <- Filter(function(p) identical(p[["level"]], "error"), .manifestProblems(package))
+    if (length(errs)) {
+        .manifestError(paste(vapply(head(errs, 5L), .problemText, character(1L)), collapse = "; "),
+                       if (length(errs) > 5L) paste0("; and ", length(errs) - 5L, " more"))
+    }
+    invisible(NULL)
+}
+
+.warnManifest <- function(package) {
+    for (p in .manifestProblems(package)) {
+        if (identical(p[["level"]], "warning"))
+            .warnSuite("biocduckdb_format_warning", .problemText(p))
+    }
+    invisible(NULL)
 }
 
 .checkResourcePath <- function(relpath, index = NULL) {
@@ -385,7 +601,24 @@ function(path,
 
 .resourcePath <- function(path, relpath) {
     .checkResourcePath(relpath)
-    file.path(path, relpath)
+    full <- file.path(path, relpath)
+    .checkInsidePackage(path, full, relpath)
+    full
+}
+
+.checkInsidePackage <- function(path, full, relpath) {
+    if (!is.character(path) || length(path) != 1L || is.na(path) ||
+        .isRemoteTarget(path) || !file.exists(full)) {
+        return(invisible(NULL))
+    }
+    root <- normalizePath(path, winslash = "/", mustWork = FALSE)
+    real <- normalizePath(full, winslash = "/", mustWork = FALSE)
+    if (!(identical(real, root) || startsWith(real, paste0(sub("/$", "", root), "/")))) {
+        .stopSuite("biocduckdb_resource_error",
+                   "the path '", relpath, "' is a link that leads outside the package, to '",
+                   real, "'. A package is read from its own directory only")
+    }
+    invisible(NULL)
 }
 
 #' @importFrom DuckDBDataFrame readParquetSchema
@@ -578,12 +811,10 @@ function(path,
 
 .resourceError <- function(resource, ..., parent = NULL, class = NULL) {
     classes <- if (is.null(parent)) character() else
-        setdiff(class(parent), c("error", "condition", "biocduckdb_resource_error"))
-    stop(structure(
-        class = c(class, "biocduckdb_resource_error", classes, "error", "condition"),
-        list(message = paste0("resource '", resource[["name"]], "' (", resource[["path"]],
-                              "): ", ...),
-             call = NULL, parent = parent)))
+        setdiff(class(parent), c("error", "condition", "biocduckdb_resource_error", "biocduckdb_error"))
+    .stopSuite(c(class, "biocduckdb_resource_error", classes),
+               "resource '", resource[["name"]], "' (", resource[["path"]], "): ", ...,
+               fields = list(parent = parent))
 }
 
 .readParquetResource <- function(path, resource, ...) {
@@ -677,11 +908,8 @@ function(path,
     }
     msg <- .stampMessage(fullpath, resource, found)
     if (mode == "warn") {
-        warning(structure(
-            class = c("biocduckdb_stamp_warning", "warning", "condition"),
-            list(message = paste0("resource '", resource[["name"]], "' (", resource[["path"]],
-                                  "): ", msg),
-                 call = NULL)))
+        .warnSuite("biocduckdb_stamp_warning", "resource '", resource[["name"]], "' (",
+                   resource[["path"]], "): ", msg)
         return(invisible(NULL))
     }
     .resourceError(resource, msg, class = "biocduckdb_stamp_error")
@@ -901,6 +1129,26 @@ function(path,
 
 #' @importFrom dplyr collect n n_distinct summarize
 #' @importFrom DuckDBDataFrame DuckDBTable tblconn
+.checkDuplicateCoords <- function(fullpath, resource) {
+    if (.isRemoteTarget(fullpath)) return(invisible(NULL))
+    keys <- .schema_keycols(resource[["schema"]])
+    if (length(keys) == 0L) return(invisible(NULL))
+    dup <- tryCatch({
+        tab <- tblconn(DuckDBTable(fullpath), select = FALSE)
+        grouped <- group_by(tab, !!!lapply(keys, as.name))
+        counted <- summarize(grouped, n_rows = n(), .groups = "drop")
+        collect(head(filter(counted, !!as.name("n_rows") > 1L), 1L))
+    }, error = function(e) NULL)
+    if (is.null(dup) || nrow(dup) == 0L) return(invisible(NULL))
+    where <- paste(sprintf("%s = %s", keys, vapply(keys, function(k) format(dup[[k]][[1L]]), "")),
+                   collapse = ", ")
+    .resourceError(resource, "the coordinate (", where, ") is held ",
+                   format(dup[["n_rows"]][[1L]], scientific = FALSE),
+                   " times, and there may be more. A coordinate is held once; a repeat is ",
+                   "usually an append that was written with an 'offset' that overlapped ",
+                   "the coordinates that were already there")
+}
+
 .checkDenseKeys <- function(fullpath, resource, keycol) {
     if (.isRemoteTarget(fullpath) || length(keycol) != 1L || is.na(keycol))
         return(invisible(NULL))

@@ -486,7 +486,12 @@ beside \code{path} and moved into place when it is complete, so a write that
 fails leaves \code{path} as it was. With \code{FALSE}, the default, a
 \code{path} that holds files is an error. With \code{TRUE}, only a directory
 that is a package, with a \code{datapackage.json} and no entries that it does
-not list, is replaced.}
+not list, is replaced. An object that was read from the package (a lazily
+read experiment, or a subset of one) is refused with an error of class
+\code{biocduckdb_overwrite_error}, since replacing the files would change
+or lose its values: write it to a new path, then rename it. Only the object
+being written is looked at, so another object that reads the package is
+not found.}
 
 \item{assay_order}{For \code{SummarizedExperiment} and
 \code{SingleCellExperiment} objects, how the entries of the assays are sorted
