@@ -1,3 +1,14 @@
+# BiocDuckDB 1.0.6
+
+## Improvements
+
+- The rows of a `SingleCellExperiment` that was read lazily can be subset
+  (`sce[1:5, ]`, in any order, by a logical or by names), and the assays and the
+  row data stay lazy. This needs DuckDBDataFrame 1.0.7 or later. The help for
+  `readParquet()` no longer lists it as a limitation.
+- New tests cover row subsetting of a lazy `SingleCellExperiment`, and assigning
+  a column to it with `sce$x <- value`.
+
 # BiocDuckDB 1.0.5
 
 ## Bug fixes
