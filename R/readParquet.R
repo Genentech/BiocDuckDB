@@ -153,14 +153,16 @@
 #'   \item The names of the dimensions of an assay (\code{names(dimnames(x))})
 #'     are the names of its index columns, \code{__feature__} and
 #'     \code{__sample__}.
-#'   \item The rows of a \code{SingleCellExperiment} that was read cannot be
-#'     subset (\code{sce[1:5, ]}) while its row data is a lazy table. A
+#'   \item The rows of a \code{SingleCellExperiment} that was read can be subset
+#'     (\code{sce[1:5, ]}, in any order, by a logical or by names) with
+#'     DuckDBDataFrame 1.1.7 or later, and the assays and the row data stay
+#'     lazy. Before that it stopped with "'mcols(x)' cannot have row names": a
 #'     \code{SingleCellExperiment} keeps its row data as the \code{mcols} of its
 #'     \code{rowRanges}, and \code{GenomicRanges} does not allow \code{mcols}
-#'     that have row names, which a table with keys always has. Bring the row
-#'     data into memory first, which is small beside the assays:
-#'     \code{rowData(sce) <- as(rowData(sce), "DFrame")}. The assays stay lazy,
-#'     and subsetting the columns (\code{sce[, 1:5]}) works as it is.
+#'     that have row names, which a table with keys always had. The way round it
+#'     was to bring the row data into memory,
+#'     \code{rowData(sce) <- as(rowData(sce), "DFrame")}, which is still
+#'     allowed.
 #'   \item \code{sum()}, \code{min()}, \code{max()} and \code{range()} of an
 #'     assay need DuckDBArray 1.1.3 or later. Before that they returned the
 #'     value for an empty array (a sum of 0, a maximum of \code{-Inf}) with no
