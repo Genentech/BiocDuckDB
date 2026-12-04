@@ -136,7 +136,7 @@
             {"type": "array", "items": {"type": "string"}},
             {"type": "string"}
           ],
-          "description": "The columns of the dimension table that name the group of a row, which the partitioned files of an assay carry as hive directories (name=value). Written as an array of column names. A single string, as writeParquet() wrote before this was an array, is read as a one-element array."
+          "description": "The columns that name the group of a row and that the partitioned files of an assay carry as hive directories (name=value). On a dimension table they are columns of its files; on an assay (coord_array) they are in the names of the directories and not in the files, and the assay lists them in fields as well, so that the columns that a reader of the directory sees, which include the hive columns, are the columns of the manifest. A reader does not take them for the columns of the values. Written as an array of column names. A single string, as writeParquet() wrote before this was an array, is read as a one-element array."
         },
         "sortOrder": {
           "type": "array",

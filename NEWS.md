@@ -1,3 +1,18 @@
+# BiocDuckDB 1.1.7
+
+## Improvements
+
+- A partitioned assay lists the columns that its files carry as Hive directories
+  (`__sample__group__`, `__feature__group__`) in its `schema.fields`, as integers,
+  and in its `schema.partitioning`. They are in the names of the directories and
+  not in the Parquet files, but a reader that opens the directory, as DuckDB does,
+  gets them as columns, and a check of the columns of the manifest against what it
+  reads found two columns that the manifest did not list. The reader already
+  took columns of `partitioning` for neither missing nor extra and not for values,
+  so a package written before this reads as before. An assay that is one file,
+  with no directories, lists none. The profile says what `partitioning` means on an
+  assay.
+
 # BiocDuckDB 1.1.6
 
 ## Improvements
