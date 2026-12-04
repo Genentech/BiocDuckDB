@@ -756,6 +756,12 @@ function(x,
     }
 
     schema <- list(fields = fields, foreignKeys = indexrefs)
+    partcols <- .hivePartitionColumns(path, paste0(indexcols, grid_suffix))
+    if (length(partcols)) {
+        schema[["fields"]] <- c(fields, lapply(partcols, function(nm)
+            list(name = nm, type = "integer")))
+        schema[["partitioning"]] <- as.list(partcols)
+    }
     resources <- list(list(name = name,
                            path = basename(path),
                            dimension = dimension,
@@ -766,6 +772,16 @@ function(x,
 
     invisible(resources)
 })
+
+.hivePartitionColumns <- function(path, candidates) {
+    first <- list.files(path, pattern = "[.]parquet$", recursive = TRUE,
+                        ignore.case = TRUE)[1L]
+    if (is.na(first))
+        return(character())
+    dirs <- strsplit(dirname(first), "/", fixed = TRUE)[[1L]]
+    named <- sub("=.*$", "", dirs[grepl("=", dirs, fixed = TRUE)])
+    named[named %in% candidates]
+}
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 ### data.frame & sf helper functions
