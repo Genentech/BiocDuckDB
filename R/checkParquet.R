@@ -52,6 +52,9 @@
 #'     lists.}
 #'   \item{\code{keys}}{With \code{deep = TRUE}, the keys of the \code{features}
 #'     and \code{samples} tables.}
+#'   \item{\code{fill}}{The \code{fillValue} of an array (an assay), when it has
+#'     one, is a single value of the type of the values and is their zero, the
+#'     only fill that \code{\link{readParquet}} reads.}
 #'   \item{\code{duplicates}}{With \code{deep = TRUE}, no coordinate of an array
 #'     (an assay) is held twice. Reads the index columns of the array.}
 #' }
@@ -267,6 +270,12 @@ print.checkParquet <- function(x, ...) {
 
     if (isTRUE(res[["layout"]] %in% c("data_frame", "embedding_table", "nested_data_frame"))) {
         out <- c(out, .conditionsOf(.checkSchemaDrift(full, res), name, "columns"))
+    }
+    if (identical(res[["layout"]], "coord_array")) {
+        problem <- .fillProblem(res)
+        if (!is.null(problem)) {
+            add("error", "fill", problem)
+        }
     }
     if (deep && identical(res[["layout"]], "coord_array")) {
         out <- c(out, .conditionsOf(.checkDuplicateCoords(full, res), name, "duplicates"))

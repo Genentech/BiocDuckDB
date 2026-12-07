@@ -1072,6 +1072,42 @@ function(path,
                    "named 'value': ", paste(sprintf("'%s'", candidates), collapse = ", "))
 }
 
+.zeroFill <- function(type) {
+    switch(type, boolean = FALSE, integer = 0L, number = 0, string = "")
+}
+
+.fillProblem <- function(resource) {
+    if (!("fillValue" %in% names(resource)))
+        return(NULL)
+    fill <- resource[["fillValue"]]
+    if (is.null(fill))
+        return(paste0("'fillValue' is null, an NA fill, which is declared but not read: ",
+                      "this version reads only the zero fill of the type of the values"))
+    if (!(is.atomic(fill) && length(fill) == 1L && !is.na(fill)))
+        return("'fillValue' must be a single boolean, integer, number or string, or null")
+    datacol <- tryCatch(.arrayDatacol(resource), error = function(e) NULL)
+    if (is.null(datacol))
+        return(NULL)
+    fields <- resource[["schema"]][["fields"]]
+    names(fields) <- vapply(fields, `[[`, character(1L), "name")
+    type <- fields[[datacol]][["type"]]
+    zero <- .zeroFill(if (isSingleString(type)) type else "")
+    if (is.null(zero))
+        return(sprintf("'fillValue' is declared for the values '%s' of type '%s', which has no fill",
+                       datacol, format(type)))
+    ok <- switch(type, boolean = is.logical(fill), integer = is.numeric(fill) && fill == round(fill),
+                 number = is.numeric(fill), string = is.character(fill))
+    if (!ok)
+        return(sprintf("'fillValue' is %s, but the values '%s' have type '%s'",
+                       format(fill), datacol, type))
+    if (!identical(unname(fill == zero), TRUE))
+        return(sprintf("'fillValue' is %s, which is declared but not read: this version reads only %s, the zero fill of the type '%s'",
+                       encodeString(format(fill), quote = if (is.character(fill)) "\"" else ""),
+                       encodeString(format(zero), quote = if (is.character(zero)) "\"" else ""),
+                       type))
+    NULL
+}
+
 #' @importFrom DuckDBDataFrame readParquetSchema
 .arrayValueType <- function(fullpath, resource, datacol) {
     fields <- resource[["schema"]][["fields"]]
@@ -1114,6 +1150,9 @@ function(path,
         })
     }
     datacol <- .arrayDatacol(resource)
+    problem <- .fillProblem(resource)
+    if (!is.null(problem))
+        .resourceError(resource, problem, class = "biocduckdb_fill_error")
     type <- .arrayValueType(path, resource, datacol)
 
     if (length(keycols) == 2L) {

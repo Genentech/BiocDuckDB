@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://bioconductor.org/packages/BiocDuckDB/profiles/2.0/biocduckdb.json",
   "title": "BiocDuckDB Data Package Profile",
-  "description": "A Frictionless Data Package profile for BiocDuckDB datasets. Extends the base Data Package spec v2.0 with Bioconductor-specific properties for single-cell and spatial genomics. Design principle: extensions are ADDITIVE ONLY — every BiocDuckDB-specific keyword (model, main_exp_name, annotations, dimension, layout, genomicCoords, graphEdges, sortOrder, arrayItem, parts, rows, writer) is a NEW property the base spec ignores. No base Frictionless keyword is overridden with a value the base spec forbids, so writeParquet() output validates against the unmodified base Data Package profile. The conformance test (tests/testthat) enforces this by validating real output against the base spec. FORMAT REVISIONS (writer.format_revision, an integer that this profile owns; an engine adds a revision only when an older reader could misread a newer package): 1 = the format before stamps (a package with no writer block is revision 1); 2 = adds writer, and parts and rows on every resource whose format is parquet.",
+  "description": "A Frictionless Data Package profile for BiocDuckDB datasets. Extends the base Data Package spec v2.0 with Bioconductor-specific properties for single-cell and spatial genomics. Design principle: extensions are ADDITIVE ONLY — every BiocDuckDB-specific keyword (model, main_exp_name, annotations, dimension, layout, genomicCoords, graphEdges, sortOrder, arrayItem, parts, rows, fillValue, writer) is a NEW property the base spec ignores. No base Frictionless keyword is overridden with a value the base spec forbids, so writeParquet() output validates against the unmodified base Data Package profile. The conformance test (tests/testthat) enforces this by validating real output against the base spec. FORMAT REVISIONS (writer.format_revision, an integer that this profile owns; an engine adds a revision only when an older reader could misread a newer package): 1 = the format before stamps (a package with no writer block is revision 1); 2 = adds writer, and parts and rows on every resource whose format is parquet.",
   "type": "object",
   "allOf": [
     {
@@ -114,6 +114,10 @@
           "type": "integer",
           "minimum": 0,
           "description": "Total number of rows of the parts of the resource, summed from their Parquet footers when the resource was written. For a coord_array it is the number of stored entries. On a resource whose format is parquet, from format_revision 2."
+        },
+        "fillValue": {
+          "type": ["number", "integer", "boolean", "string", "null"],
+          "description": "For a coord_array: the value of every cell of the array that has no row in the Parquet files of the resource, which is the zero of the type of the value field (0 for an integer or number, false for a boolean, the empty string for a string). A consumer that reads the files as a table treats an absent cell as this value. It has the type of the value field; null is an NA fill. A reader of this version reads only the zero fill and refuses another. Written for every coord_array; a resource without it has the zero fill. Not used by another layout."
         },
         "schema": {
           "$ref": "#/$defs/biocduckdb_table_schema"

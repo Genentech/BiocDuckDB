@@ -1,3 +1,22 @@
+# BiocDuckDB 1.0.8
+
+## Improvements
+
+- A `coord_array` resource records `fillValue`, the value of the cells of the
+  array that have no row in its files: the zero of the type of the values (`0`,
+  `false` or the empty string). The convention was already the rule of the
+  reader, which gave an absent cell the zero of the type, but nothing in the
+  manifest said so, and a consumer that reads the files as a table could not tell
+  that an absent cell is zero. `writeParquet()` writes it for every array, in
+  `mediatype`'s place before `schema`. A package without it has the zero fill, so
+  a package written before this reads as before, and a reader that does not know
+  the key ignores it, so the revision of the format stays 2.
+- `readParquet()` reads only the zero fill. A `fillValue` that is `null` (an NA
+  fill), is not a single value of the type of the values, or is not their zero is
+  refused with a `biocduckdb_fill_error`, and `checkParquet()` reports the same
+  message as the check `fill`. A fill that is not the zero needs a revision of the
+  format and a seed that reads it, and is not done here.
+
 # BiocDuckDB 1.0.7
 
 ## Improvements
