@@ -214,7 +214,10 @@
 #' \strong{Array-like objects:} Converts multi-dimensional arrays into a
 #' coordinate (long) format where each non-zero element is represented as a
 #' row with columns for each dimension and the value. For sparse arrays, only
-#' non-zero elements are written, making it efficient for sparse data. When a
+#' non-zero elements are written, making it efficient for sparse data. The
+#' resource of the array records \code{fillValue}, the value of a cell that is
+#' not stored, which is the zero of the type of the values (\code{0},
+#' \code{false} or \code{""}). When a
 #' grid is provided with multiple cells, the array is partitioned and each
 #' partition is written to a separate subdirectory. Array writes delegate to
 #' \code{\link[DuckDBArray]{writeCoordArray}}; arguments
@@ -769,6 +772,11 @@ function(x,
                            format = "parquet",
                            mediatype = "application/vnd.apache.parquet",
                            schema = schema))
+    zero <- .zeroFill(fields[[length(indexcols) + 1L]][["type"]])
+    if (identical(layout, "coord_array") && !is.null(zero)) {
+        resources[[1L]] <- append(resources[[1L]], list(fillValue = zero),
+                                  after = match("mediatype", names(resources[[1L]])))
+    }
 
     invisible(resources)
 })

@@ -67,6 +67,9 @@ The checks, and the \code{check} that names each:
     lists.}
   \item{\code{keys}}{With \code{deep = TRUE}, the keys of the \code{features}
     and \code{samples} tables.}
+  \item{\code{fill}}{The \code{fillValue} of an array (an assay), when it has
+    one, is a single value of the type of the values and is their zero, the
+    only fill that \code{\link{readParquet}} reads.}
   \item{\code{duplicates}}{With \code{deep = TRUE}, no coordinate of an array
     (an assay) is held twice. Reads the index columns of the array.}
 }
