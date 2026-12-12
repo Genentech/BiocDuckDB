@@ -1,3 +1,18 @@
+# BiocDuckDB 1.0.9
+
+## Bug fixes
+
+- `writeParquet()` of a `SingleCellExperiment` stores the integer and logical
+  matrices of `reducedDims()` and `rowLoadings()` as doubles, which is what an
+  embedding is, and what `readParquet()` returns. They were written as integer
+  and boolean arrays, which `readParquet()` could not return as embeddings, so the
+  package that `writeParquet()` had written could not be read
+  (`values must be length 1, but FUN(X[[1]]) result is length 0`). A matrix of
+  any other type, such as character, is refused when it is written, with a message
+  that names the reduced dimension or row loading, for the same reason.
+- A reduced dimension or row loading with no columns round trips. Reading it
+  needs DuckDBDataFrame 1.0.12 or later.
+
 # BiocDuckDB 1.0.8
 
 ## Improvements

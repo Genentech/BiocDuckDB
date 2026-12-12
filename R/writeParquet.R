@@ -1865,6 +1865,19 @@ function(x,
 ### SingleCellExperiment objects
 ###
 
+.embeddingMatrix <- function(x, kind, name) {
+    mat <- as.matrix(x)
+    if (is.integer(mat) || is.logical(mat)) {
+        storage.mode(mat) <- "double"
+    } else if (!is.double(mat)) {
+        stop("the ", kind, " '", name, "' must be a numeric matrix, not ",
+             typeof(mat), ": an embedding is stored as an array of doubles",
+             call. = FALSE)
+    }
+    dimnames(mat) <- NULL
+    mat
+}
+
 #' @export
 #' @importClassesFrom S4Vectors DFrame
 #' @importClassesFrom SingleCellExperiment SingleCellExperiment
@@ -1924,10 +1937,9 @@ function(x,
     # Row Loadings
     loadings <- rowLoadings(x)
     if (length(loadings)) {
+        lnames <- rowLoadingNames(x)
         loadings <- lapply(seq_along(loadings), function(i) {
-            mat <- as.matrix(loadings[[i]])
-            dimnames(mat) <- NULL
-            I(asplit(mat, 1L))
+            I(asplit(.embeddingMatrix(loadings[[i]], "row loading", lnames[i]), 1L))
         })
         loadings <- do.call(data.frame, loadings)
         rownames(loadings) <- rownames(x)
@@ -1948,10 +1960,9 @@ function(x,
     # Reduced Dimensions
     rdims <- reducedDims(x)
     if (length(rdims)) {
+        rnames <- reducedDimNames(x)
         rdims <- lapply(seq_along(rdims), function(j) {
-            mat <- as.matrix(rdims[[j]])
-            dimnames(mat) <- NULL
-            I(asplit(mat, 1L))
+            I(asplit(.embeddingMatrix(rdims[[j]], "reduced dimension", rnames[j]), 1L))
         })
         rdims <- do.call(data.frame, rdims)
         rownames(rdims) <- colnames(x)
