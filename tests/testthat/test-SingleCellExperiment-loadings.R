@@ -229,3 +229,76 @@ test_that("rowLoadings storage in int_elementMetadata", {
     expect_s4_class(internal, "DFrame")
     expect_identical(nrow(internal), nrow(sce))
 })
+
+test_that("a reduced dimension and a row loading with no dimensions round trip", {
+    sce <- SingleCellExperiment::SingleCellExperiment(
+        assays = list(counts = matrix(1:15, 3L, 5L, dimnames = list(letters[1:3], LETTERS[1:5]))))
+    SingleCellExperiment::reducedDim(sce, "z") <-
+        matrix(numeric(), 5L, 0L, dimnames = list(LETTERS[1:5], NULL))
+    SingleCellExperiment::reducedDim(sce, "ok") <-
+        matrix(as.numeric(1:10), 5L, 2L, dimnames = list(LETTERS[1:5], NULL))
+    rowLoadings(sce) <-
+        list(L = matrix(numeric(), 3L, 0L, dimnames = list(letters[1:3], NULL)))
+    path <- tempfile("zero-width-")
+    on.exit(unlink(path, recursive = TRUE))
+    writeParquet(sce, path)
+    expect_true(checkParquet(path)$ok)
+
+    got <- readParquet(path)
+    expect_identical(SingleCellExperiment::reducedDimNames(got), c("z", "ok"))
+    z <- SingleCellExperiment::reducedDim(got, "z")
+    expect_identical(dim(z), c(5L, 0L))
+    expect_identical(dim(as.matrix(z)), c(5L, 0L))
+    expect_identical(rownames(as.matrix(z)), LETTERS[1:5])
+    expect_equal(unname(as.matrix(SingleCellExperiment::reducedDim(got, "ok"))),
+                 unname(SingleCellExperiment::reducedDim(sce, "ok")))
+    expect_identical(dim(rowLoadings(got)$L), c(3L, 0L))
+    expect_identical(dim(SingleCellExperiment::reducedDim(got[, c("B", "D")], "z")), c(2L, 0L))
+
+    # what was read can be written and read again
+    again <- tempfile("zero-width-")
+    on.exit(unlink(again, recursive = TRUE), add = TRUE)
+    writeParquet(got, again)
+    expect_identical(dim(SingleCellExperiment::reducedDim(readParquet(again), "z")), c(5L, 0L))
+})
+
+test_that("integer and logical embeddings are stored as doubles, and other types are refused", {
+    cells <- LETTERS[1:4]
+    genes <- letters[1:3]
+    mk <- function() SingleCellExperiment::SingleCellExperiment(
+        assays = list(counts = matrix(1:12, 3L, 4L, dimnames = list(genes, cells))))
+    ints <- matrix(1:8, 4L, 2L, dimnames = list(cells, NULL))
+    lgls <- matrix(c(TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, FALSE), 4L, 2L,
+                   dimnames = list(cells, NULL))
+    sce <- mk()
+    SingleCellExperiment::reducedDim(sce, "I") <- ints
+    SingleCellExperiment::reducedDim(sce, "L") <- lgls
+    SingleCellExperiment::reducedDim(sce, "I0") <- matrix(integer(), 4L, 0L, dimnames = list(cells, NULL))
+    rowLoadings(sce) <- list(
+        I = matrix(1:6, 3L, 2L, dimnames = list(genes, NULL)),
+        L = matrix(c(TRUE, FALSE, TRUE, FALSE, TRUE, TRUE), 3L, 2L, dimnames = list(genes, NULL)))
+    path <- tempfile("embeddings-")
+    on.exit(unlink(path, recursive = TRUE))
+    writeParquet(sce, path)
+    expect_true(checkParquet(path)$ok)
+
+    got <- readParquet(path)
+    value <- function(x) unname(as.matrix(x))
+    expect_identical(value(SingleCellExperiment::reducedDim(got, "I")), matrix(as.double(1:8), 4L, 2L))
+    expect_identical(value(SingleCellExperiment::reducedDim(got, "L")), unname(lgls) * 1)
+    expect_identical(dim(SingleCellExperiment::reducedDim(got, "I0")), c(4L, 0L))
+    expect_identical(rownames(as.matrix(SingleCellExperiment::reducedDim(got, "I"))), cells)
+    expect_identical(value(rowLoadings(got)$I), matrix(as.double(1:6), 3L, 2L))
+    expect_identical(value(rowLoadings(got)$L), matrix(c(1, 0, 1, 0, 1, 1), 3L, 2L))
+
+    # what cannot be an embedding is refused when it is written, not when it is read
+    bad <- mk()
+    SingleCellExperiment::reducedDim(bad, "S") <-
+        matrix(letters[1:8], 4L, 2L, dimnames = list(cells, NULL))
+    expect_error(writeParquet(bad, tempfile("embeddings-")),
+                 "the reduced dimension 'S' must be a numeric matrix, not character: an embedding is stored as an array of doubles")
+    bad <- mk()
+    rowLoadings(bad) <- list(S = matrix(letters[1:6], 3L, 2L, dimnames = list(genes, NULL)))
+    expect_error(writeParquet(bad, tempfile("embeddings-")),
+                 "the row loading 'S' must be a numeric matrix, not character: an embedding is stored as an array of doubles")
+})
