@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://bioconductor.org/packages/BiocDuckDB/profiles/2.0/biocduckdb.json",
   "title": "BiocDuckDB Data Package Profile",
-  "description": "A Frictionless Data Package profile for BiocDuckDB datasets. Extends the base Data Package spec v2.0 with Bioconductor-specific properties for single-cell and spatial genomics. Design principle: extensions are ADDITIVE ONLY — every BiocDuckDB-specific keyword (model, main_exp_name, annotations, dimension, layout, genomicCoords, graphEdges, sortOrder, arrayItem, parts, rows, fillValue, writer) is a NEW property the base spec ignores. No base Frictionless keyword is overridden with a value the base spec forbids, so writeParquet() output validates against the unmodified base Data Package profile. The conformance test (tests/testthat) enforces this by validating real output against the base spec. FORMAT REVISIONS (writer.format_revision, an integer that this profile owns; an engine adds a revision only when an older reader could misread a newer package): 1 = the format before stamps (a package with no writer block is revision 1); 2 = adds writer, and parts and rows on every resource whose format is parquet.",
+  "description": "A Frictionless Data Package profile for BiocDuckDB datasets. Extends the base Data Package spec v2.0 with Bioconductor-specific properties for single-cell and spatial genomics. Design principle: extensions are ADDITIVE ONLY — every BiocDuckDB-specific keyword (model, main_exp_name, annotations, dimension, layout, genomicCoords, graphEdges, sortOrder, seqinfo, arrayItem, parts, rows, fillValue, writer) is a NEW property the base spec ignores. No base Frictionless keyword is overridden with a value the base spec forbids, so writeParquet() output validates against the unmodified base Data Package profile. The conformance test (tests/testthat) enforces this by validating real output against the base spec. FORMAT REVISIONS (writer.format_revision, an integer that this profile owns; an engine adds a revision only when an older reader could misread a newer package): 1 = the format before stamps (a package with no writer block is revision 1); 2 = adds writer, and parts and rows on every resource whose format is parquet.",
   "type": "object",
   "allOf": [
     {
@@ -103,7 +103,7 @@
             "nested_data_frame",
             "nested_experiment"
           ],
-          "description": "Physical storage pattern. Together with 'dimension', uniquely determines the R accessor and AnnData slot. See dispatch table in storage patterns documentation."
+          "description": "Physical storage pattern. Together with 'dimension' it determines what a reader builds from the resource. The dispatch, as BiocDuckDB reads it (R accessor) with the AnnData slot that it corresponds to in parentheses: feature + data_frame = rowData (var); feature + genomic_ranges or genomic_ranges_list = rowRanges (var); sample + data_frame = colData (obs); crossed + coord_array, data_frame or transposed_data_frame = an assay (X or a layer); sample + embedding_table = reducedDim (obsm), the first of the sample; feature + embedding_table = rowLoadings (varm), the first of the feature; sample + graph_edges = colPair (obsp); feature + graph_edges = rowPair (varp); sample + nested_data_frame = colTable; feature + nested_data_frame = rowTable; crossed + nested_experiment = an alternative experiment, or an experiment of a multi-assay package (a modality); unbound + any layout = a metadata() item (uns), found through annotations or by a path that starts with unbound_; sample + spatial_points, spatial_shapes, spatial_raster_ref or spatial_label_coord = a layer of a multi_assay_spatial_experiment. The resources named features and samples are the dimension tables of a summarized_experiment, ranged_summarized_experiment or single_cell_experiment, found by name. A resource that no row of this dispatch reads for the model of the package is not read."
         },
         "parts": {
           "type": "integer",
@@ -156,13 +156,27 @@
         },
         "genomicCoords": {
           "type": "object",
-          "description": "Maps column names to genomic coordinate roles. Present when layout is 'genomic_ranges'.",
+          "description": "Maps column names to genomic coordinate roles. Present when layout is 'genomic_ranges' or 'genomic_ranges_list'. Coordinates are integers of any sign, 1-based and inclusive at both ends; a range with end = start - 1 has width 0 and is empty (a range from a 0-based, half-open interval is start = Start + 1 and end = End). A strand is '+', '-' or '*', and a missing strand is '*'; any other value is a strand of its own that overlaps no '+' or '-' range.",
           "required": ["seqname", "start", "end", "strand"],
           "properties": {
             "seqname": {"type": "string", "description": "Chromosome/sequence name column"},
             "start":   {"type": "string", "description": "Start position column (1-based, inclusive)"},
             "end":     {"type": "string", "description": "End position column (1-based, inclusive)"},
             "strand":  {"type": "string", "description": "Strand column (+, -, *)"}
+          }
+        },
+        "seqinfo": {
+          "type": "array",
+          "description": "The sequences of a ranges table, in the order of the sequence levels (ranges sort by the level of their sequence), one record each, including a level that no range uses. A key that a record leaves out is not known. Present when layout is 'genomic_ranges' or 'genomic_ranges_list'. A writer leaves it out when a reader would derive the same from the data: only names, those that the data use, in the order of their bytes; a reader then takes the levels of the sequence name column's categories, else the names that the data use in that order.",
+          "items": {
+            "type": "object",
+            "required": ["seqname"],
+            "properties": {
+              "seqname":    {"type": "string",  "description": "The name of the sequence, as it is in the sequence name column"},
+              "seqlength":  {"type": "integer", "minimum": 0, "description": "Its length, when known"},
+              "isCircular": {"type": "boolean", "description": "Whether it is circular, when known"},
+              "genome":     {"type": "string",  "description": "The genome that it belongs to, when known"}
+            }
           }
         },
         "graphEdges": {
@@ -191,21 +205,12 @@
     },
     "biocduckdb_field": {
       "type": "object",
-      "description": "BiocDuckDB extensions to a Frictionless field: 'arrayItem' (scalar element type of an array-typed DuckDB LIST[] column) and 'arrowType' (physical Arrow/DuckDB integer width, e.g. int8..uint64, used to reconstruct narrow integer columns). All other field properties (name, type, format, constraints, categories, ...) are defined by the Frictionless Table Schema spec and are not overridden here. Frictionless reserves integer 'format' to 'default', so writeParquet() records the width on 'arrowType' rather than overloading 'format'. For array fields, writeParquet() emits the Frictionless-legal type='array' plus 'arrayItem'; fixed-length arrays additionally carry the standard constraints.minLength == constraints.maxLength.",
+      "description": "BiocDuckDB extensions to a Frictionless field: 'arrayItem' (scalar element type of an array-typed DuckDB LIST[] column) and 'arrowType' (physical Arrow/DuckDB integer width, e.g. int8..uint64, used to reconstruct narrow integer columns). All other field properties (name, type, format, constraints, categories, ...) are defined by the Frictionless Table Schema spec and are not overridden here. One of them, 'title', has a use that a writer may rely on: on the __name__ field of a dimension table (features, samples) it records the name of the row labels as a whole (for example barcode); a reader that does not use it ignores it, and BiocDuckDB neither reads nor writes it. Frictionless reserves integer 'format' to 'default', so writeParquet() records the width on 'arrowType' rather than overloading 'format'. For array fields, writeParquet() emits the Frictionless-legal type='array' plus 'arrayItem'; fixed-length arrays additionally carry the standard constraints.minLength == constraints.maxLength.",
       "properties": {
         "arrowType": {
           "type": "string",
-          "description": "Physical Arrow/DuckDB integer width for an integer-typed field. Frictionless does not model integer width (its integer 'format' allows only 'default'), so BiocDuckDB carries it here to reconstruct narrow/unsigned integer columns.",
-          "enum": [
-            "int8",
-            "int16",
-            "int32",
-            "int64",
-            "uint8",
-            "uint16",
-            "uint32",
-            "uint64"
-          ]
+          "description": "The exact physical Arrow type of a field, where the Frictionless type does not say it. For an integer field it is the width (int8 to uint64), which Frictionless does not model (its integer 'format' allows only 'default'), and BiocDuckDB reads it to reconstruct narrow and unsigned integer columns. A writer may also record the width of a floating point field (halffloat, float, double) and the unit of a date, time, timestamp or duration (date32[day], date64[ms], time32[s], time64[us], timestamp[ns], timestamp[us,UTC], duration[ms]), which a reader that does not use them ignores: BiocDuckDB reads this key on integer fields only.",
+          "pattern": "^(u?int(8|16|32|64)|halffloat|float|double|date32\\[day\\]|date64\\[ms\\]|time32\\[(s|ms)\\]|time64\\[(us|ns)\\]|timestamp\\[(s|ms|us|ns)(,[^\\]]+)?\\]|duration\\[(s|ms|us|ns)\\])$"
         },
         "arrayItem": {
           "type": "object",
