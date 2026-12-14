@@ -1,3 +1,58 @@
+# BiocDuckDB 1.0.10
+
+## Bug fixes
+
+- The sequence information of ranges survives a write and a read. `writeParquet()` of a
+  `GenomicRanges` or a `DuckDBGRanges` records it in the schema as `seqinfo`, one record for
+  each level in the order of the levels, with its `seqlength`, `isCircular` and `genome`
+  where they are known, and `readParquet()` reads it. Before, the levels came back sorted and
+  only those that a range uses, with no lengths, circularity or genome, so
+  `seqlevels()` and `order()` of the ranges of a `RangedSummarizedExperiment` changed: levels
+  `chr2, chr10, chr1, chrM` with an unused `chrUnused`, and the lengths and a circular `chrM`,
+  came back as `chr1, chr10, chr2, chrM` and nothing else. The records are left out when a
+  reader would derive the same from the data (names alone, those in use, in sorted order). A
+  package without records gives the levels of the column of sequence names (the categories
+  that the writer of a `GRanges` records), and one without either, the names that
+  its data use, sorted. A package that scibis writes records the same `seqinfo`, and is read
+  with it.
+- `readParquet()` and `checkParquet()` agree on the keys that a package needs. A schema
+  without the `sortOrder` of `features` or `samples`, without the `sortOrder` or `primaryKey`
+  of an `embedding_table`, or an array with neither `foreignKeys` nor a `sortOrder`, was read
+  into an error about something else (`missing value where TRUE/FALSE needed`, `values must
+  be length 1`) and `checkParquet()` reported nothing. Both now name the missing key. The
+  error for an array with no index columns is a `biocduckdb_manifest_error`, as it is found
+  before a resource is opened; it was a `biocduckdb_resource_error`.
+- A column with `categories` that is not a string (scibis writes the values that an integer
+  column may hold) is no longer read as a factor with levels `"1"`, `"2"`, ...
+- A resource that a `summarized_experiment`, `ranged_summarized_experiment` or
+  `single_cell_experiment` package holds and nothing reads (a second embedding of a
+  dimension, a table with no dimension that nothing refers to) is named in a
+  `biocduckdb_lossy_warning` when the package is read, and by `checkParquet()` (check
+  `unread`). It was dropped without a word.
+- A link inside a resource (a part file, a partition directory) that leads out of the
+  package is refused, as the resource itself already was. `checkParquet()` reports it under
+  `links`.
+- `checkParquet(deep = TRUE)` finds what readers fail on or misread: an assay coordinate
+  outside its dimension or missing, a missing assay value, a missing or repeated name of a
+  row, embedding keys that are not one to n for the rows of the dimension, an embedding of
+  rows of different lengths, and a value that its column's `categories` do not list. It also
+  reports, with or without `deep`, a field whose declared `type` or integer `arrowType` is
+  not what the Parquet footer holds (check `types`).
+- Metadata: a number that JSON cannot hold (`NaN`, `Inf`, `-Inf`) written alone is the
+  tagged object `{"__type__": "nonfinite_float", "value": "nan"}` that scibis writes, and
+  `readParquet()` reads it, and the `empty_array` tag, back as the number and as an empty
+  vector. It was the text `"NaN"`. A metadata item that cannot be written, `NULL`, a lone
+  `NA` or an empty list, gives a `biocduckdb_lossy_warning`; a numeric vector with `NaN`,
+  `Inf` or `NA` among its values, which is still written as text, gives one too.
+- The manifest of ranges no longer says that `start` and `end` are at least 1. The
+  constraint was false for data that the package wrote itself: a range of no width has
+  `end = start - 1`, and `GenomicRanges` allows coordinates below 1. `required` stays.
+
+## Dependencies
+
+- `Seqinfo` is imported, for the constructor of the sequence information that the reader
+  builds. `DuckDBGRanges` imports it already.
+
 # BiocDuckDB 1.0.9
 
 ## Bug fixes

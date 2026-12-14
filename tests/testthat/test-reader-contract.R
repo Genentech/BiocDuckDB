@@ -86,7 +86,8 @@ test_that("an assay with no index columns named is refused, and not read with it
     })
     on.exit(unlink(dirname(p), recursive = TRUE), add = TRUE)
     err <- tryCatch(readParquet(p), error = function(e) e)
-    expect_s3_class(err, "biocduckdb_resource_error")
+    # the manifest check finds it before any resource is opened
+    expect_s3_class(err, "biocduckdb_manifest_error")
     expect_match(conditionMessage(err), "resource 'counts'")
     expect_match(conditionMessage(err), "foreignKeys or sortOrder")
 })

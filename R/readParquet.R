@@ -101,6 +101,35 @@
 #' refused with an error of class \code{biocduckdb_manifest_error} or
 #' \code{biocduckdb_resource_error}, which names the resource.
 #'
+#' @section How the reader finds what it reads:
+#' These rules are not written anywhere else, and a package that is written by
+#' another tool needs them.
+#' \itemize{
+#'   \item The tables of the dimensions are the resources named
+#'     \code{features} and \code{samples}: found by name, not by layout. Each
+#'     needs a \code{sortOrder} whose first field is its key column, the
+#'     integers 1 to n that the assays refer to. The \code{primaryKey} is the
+#'     column of the names of its rows, and without one the rows have no names.
+#'   \item The key column of any other resource is the first field of its
+#'     \code{sortOrder}; without one, its \code{primaryKey}; without that, the
+#'     fields of its \code{foreignKeys}. An \code{embedding_table} needs a
+#'     \code{sortOrder} and a \code{primaryKey}, and an array (a
+#'     \code{coord_array}) needs \code{foreignKeys} or a \code{sortOrder}.
+#'   \item One embedding of each dimension is read: the first
+#'     \code{embedding_table} of the samples is the \code{reducedDims} and the
+#'     first of the features the \code{rowLoadings}. A resource that no step of
+#'     reading a \code{summarized_experiment},
+#'     \code{ranged_summarized_experiment} or \code{single_cell_experiment} uses
+#'     (a second embedding, a table with no dimension that nothing refers to) is
+#'     left out of the object, with a \code{biocduckdb_lossy_warning} that names
+#'     it. Tables that \code{writeParquet()} wrote for the metadata are read.
+#'   \item A column of a table that the manifest gives \code{categories}, and
+#'     the type \code{string}, is a factor. The categories of a column of
+#'     another type are the values that it may hold, and it is read as it is.
+#'   \item The names of the columns that hold a partition are the writer's
+#'     choice; the manifest lists them under \code{partitioning}.
+#' }
+#'
 #' @section Conditions:
 #' Every condition that BiocDuckDB signals on purpose has a specific class, then
 #' one of two roots, so that one handler can catch them all
@@ -259,7 +288,11 @@
 #'     \code{"nested_experiment"}); routes each resource to the
 #'     appropriate low-level reader via \code{.readParquetResource}.
 #'   \item \code{schema} — field definitions, primary keys, and BiocDuckDB
-#'     annotations (\code{genomicCoords}, \code{graphEdges}, \code{arrayItem}).
+#'     annotations (\code{genomicCoords}, \code{seqinfo}, \code{graphEdges},
+#'     \code{arrayItem}). A resource of ranges is read with its \code{seqinfo}
+#'     (the levels in order, with lengths, circularity and genome); a package
+#'     that records none gives the levels of the sequence names, and a package
+#'     that records neither gives the names that its data use, sorted.
 #' }
 #'
 #' @author Patrick Aboyoun
@@ -454,6 +487,9 @@ function(path,
     list(revision = revision, problems = problems)
 }
 
+.SE_MODELS <- c("summarized_experiment", "ranged_summarized_experiment",
+                "single_cell_experiment")
+
 .manifestProblems <- function(package) {
     out <- .revisionStatus(package)[["problems"]]
     add <- function(resource, level, check, message)
@@ -504,6 +540,10 @@ function(path,
         }
     }
     if (!is.list(resources)) return(out)
+    for (name in .unreadResources(package)) {
+        add(name, "warning", "unread",
+            "is not read: nothing in a package of this model uses a resource like it, so it is left out of the object")
+    }
     for (r in resources) {
         if (!is.list(r) || !.isString(r[["name"]])) next
         name <- r[["name"]]
@@ -563,6 +603,23 @@ function(path,
                 }
             }
         }
+
+        layout <- r[["layout"]]
+        required <- character()
+        if (.isString(model) && model %in% .SE_MODELS && name %in% c("features", "samples")) {
+            if (is.null(schema[["sortOrder"]]))
+                add(name, "error", "manifest",
+                    "has no 'schema$sortOrder' that names its key column, the integers that the assays refer to")
+        } else if (identical(layout, "embedding_table")) {
+            lacking <- setdiff(c("sortOrder", "primaryKey"), names(schema))
+            if (length(lacking))
+                add(name, "error", "manifest",
+                    sprintf("an embedding_table needs %s in its schema: the sortOrder names the key column and the primaryKey the names of the rows",
+                            paste(sprintf("'%s'", lacking), collapse = " and ")))
+        } else if (identical(layout, "coord_array") && length(.schema_keycols(schema)) == 0L) {
+            add(name, "error", "manifest",
+                "has no foreignKeys or sortOrder that name its index columns")
+        }
     }
     out
 }
@@ -584,9 +641,41 @@ function(path,
 .warnManifest <- function(package) {
     for (p in .manifestProblems(package)) {
         if (identical(p[["level"]], "warning"))
-            .warnSuite("biocduckdb_format_warning", .problemText(p))
+            .warnSuite(if (identical(p[["check"]], "unread")) "biocduckdb_lossy_warning"
+                       else "biocduckdb_format_warning",
+                       .problemText(p))
     }
     invisible(NULL)
+}
+
+.unreadResources <- function(package) {
+    model <- package[["model"]]
+    resources <- package[["resources"]]
+    if (!.isString(model) || !(model %in% .SE_MODELS) || !is.list(resources))
+        return(character())
+    resources <- Filter(function(r) is.list(r) && .isString(r[["name"]]), resources)
+    used <- character()
+    take <- function(dimension, layout = NULL, first = FALSE) {
+        found <- .filterResources(resources, dimension, layout)
+        if (first) found <- head(found, 1L)
+        used <<- c(used, vapply(found, `[[`, character(1L), "name"))
+    }
+    used <- c("features", "samples")
+    take("crossed", c("coord_array", "data_frame", "transposed_data_frame"))
+    if (identical(model, "single_cell_experiment")) {
+        take("sample", "embedding_table", first = TRUE)
+        take("feature", "embedding_table", first = TRUE)
+        take("crossed", "nested_experiment")
+        take(c("feature", "sample"), "nested_data_frame")
+        take(c("feature", "sample"), "graph_edges")
+    }
+    referenced <- .referencedMetadataResources(package[["annotations"]] %||% list())
+    for (r in .filterResources(resources, "unbound")) {
+        if (startsWith(as.character(r[["path"]]), "unbound_"))
+            used <- c(used, r[["name"]])
+    }
+    names <- vapply(resources, `[[`, character(1L), "name")
+    setdiff(names, c(used, referenced))
 }
 
 .checkResourcePath <- function(relpath, index = NULL) {
@@ -619,6 +708,21 @@ function(path,
         .stopSuite("biocduckdb_resource_error",
                    "the path '", relpath, "' is a link that leads outside the package, to '",
                    real, "'. A package is read from its own directory only")
+    }
+    if (dir.exists(full)) {
+        entries <- list.files(full, recursive = TRUE, all.files = TRUE, no.. = TRUE,
+                              include.dirs = TRUE, full.names = TRUE)
+        links <- entries[nzchar(Sys.readlink(entries))]
+        for (entry in links) {
+            target <- normalizePath(entry, winslash = "/", mustWork = FALSE)
+            if (!startsWith(target, paste0(sub("/$", "", root), "/"))) {
+                .stopSuite("biocduckdb_resource_error",
+                           "'", substring(entry, nchar(file.path(path, "")) + 1L),
+                           "', inside the resource '", relpath, "', is a link that leads outside ",
+                           "the package, to '", target, "'. A package is read from its own ",
+                           "directory only")
+            }
+        }
     }
     invisible(NULL)
 }
@@ -692,6 +796,10 @@ function(path,
         if (is.null(cats) || length(cats) == 0L) {
             next
         }
+        ftype <- fields[[nm]][["type"]]
+        if (!is.null(ftype) && !identical(ftype, "string")) {
+            next
+        }
         first <- cats[[1L]]
         if (is.list(first) && !is.null(first[["value"]])) {
             next  # array/keycol {value,label} shape, not a flat factor
@@ -706,6 +814,32 @@ function(path,
     schema[["genomicCoords"]][[role]]
 }
 
+#' @importFrom Seqinfo Seqinfo
+.schema_seqinfo <- function(schema) {
+    records <- schema[["seqinfo"]]
+    if (is.list(records) && length(records) > 0L) {
+        one <- function(key, type, na) {
+            vapply(records, function(r) {
+                v <- r[[key]]
+                if (is.null(v)) na else v
+            }, type)
+        }
+        return(Seqinfo(one("seqname", "", NA_character_),
+                       one("seqlength", 0, NA_real_),
+                       one("isCircular", NA, NA),
+                       one("genome", "", NA_character_)))
+    }
+    name <- .schema_genomic(schema, "seqname")
+    for (field in schema[["fields"]]) {
+        if (!identical(field[["name"]], name)) next
+        cats <- field[["categories"]]
+        if (length(cats) > 0L && !is.list(cats[[1L]])) {
+            return(Seqinfo(as.character(unlist(cats))))
+        }
+    }
+    NULL
+}
+
 .schema_graph <- function(schema, role) {
     schema[["graphEdges"]][[role]]
 }
@@ -716,6 +850,20 @@ function(path,
 
 .isMetadataStub <- function(x) {
     is.list(x) && !is.null(x[["__type__"]]) && is.character(x[["__type__"]])
+}
+
+.decodeNonfinite <- function(stub) {
+    switch(as.character(stub[["value"]])[1L],
+           nan = NaN, inf = Inf, "-inf" = -Inf, stub)
+}
+
+.decodeEmptyArray <- function(stub) {
+    dtype <- as.character(stub[["dtype"]])[1L]
+    if (is.na(dtype)) return(stub)
+    if (grepl("^(float|double)", dtype)) numeric()
+    else if (grepl("^u?int", dtype)) integer()
+    else if (grepl("^bool", dtype)) logical()
+    else character()
 }
 
 .nestedMappingChildren <- function(x) {
@@ -769,6 +917,8 @@ function(path,
                       resources_by_name = resources_by_name,
                       path = path, ...)
            },
+           nonfinite_float = .decodeNonfinite(value),
+           empty_array = .decodeEmptyArray(value),
            value)
 }
 
@@ -1008,7 +1158,8 @@ function(path,
                   end      = .schema_genomic(schema, "end"),
                   strand   = .schema_genomic(schema, "strand"),
                   mcols    = datacols,
-                  keycol   = keycol)
+                  keycol   = keycol,
+                  seqinfo  = .schema_seqinfo(schema))
 }
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -1031,7 +1182,8 @@ function(path,
                       end      = .schema_genomic(schema, "end"),
                       strand   = .schema_genomic(schema, "strand"),
                       mcols    = datacols,
-                      keycol   = keycol)
+                      keycol   = keycol,
+                      seqinfo  = .schema_seqinfo(schema))
 }
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

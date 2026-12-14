@@ -609,7 +609,12 @@ information.
 \strong{\code{GenomicRanges} objects:} Writes genomic coordinates with proper
 column naming and schema properties (genomicCoords) that describe the mapping
 of genomic coordinate columns. Range metadata columns are written as regular
-columns in the output.
+columns in the output. The sequence information is written as \code{seqinfo}
+records, one for each level in the order of the levels, with its length,
+whether it is circular and its genome where they are known. It is left out
+when a reader would derive the same from the data: names alone, those in use,
+in sorted order. The coordinates are any integers, and a range of no width
+has \code{end = start - 1}.
 
 \strong{\code{GenomicRangesList} objects:} Separates list element metadata
 from ranges data, writing them to different paths with schema properties
@@ -697,7 +702,14 @@ metadata:
     written as \code{unbound} Parquet sidecars and referenced here via
     \code{parquet_ref} stubs; mixed nested lists use a
     \code{nested_mapping} wrapper that holds the members under a
-    \code{children} key.
+    \code{children} key. JSON has no \code{NaN} or infinity: such a number
+    written alone is the object \code{{"__type__": "nonfinite_float",
+    "value": "nan"}} (\code{"inf"}, \code{"-inf"}), which \code{readParquet}
+    reads back as the number. An item that cannot be written (\code{NULL}, a
+    lone \code{NA}, an empty list) is left out with a
+    \code{biocduckdb_lossy_warning}. A numeric vector with \code{NaN},
+    \code{Inf} or \code{NA} among its values is written with them as text,
+    and gives the same warning.
 }
 
 \strong{Per-resource fields} (each entry in the \code{resources} array):

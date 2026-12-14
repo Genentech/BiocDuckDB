@@ -122,6 +122,37 @@ refused with an error of class \code{biocduckdb_manifest_error} or
 \code{biocduckdb_resource_error}, which names the resource.
 }
 
+\section{How the reader finds what it reads}{
+
+These rules are not written anywhere else, and a package that is written by
+another tool needs them.
+\itemize{
+  \item The tables of the dimensions are the resources named
+    \code{features} and \code{samples}: found by name, not by layout. Each
+    needs a \code{sortOrder} whose first field is its key column, the
+    integers 1 to n that the assays refer to. The \code{primaryKey} is the
+    column of the names of its rows, and without one the rows have no names.
+  \item The key column of any other resource is the first field of its
+    \code{sortOrder}; without one, its \code{primaryKey}; without that, the
+    fields of its \code{foreignKeys}. An \code{embedding_table} needs a
+    \code{sortOrder} and a \code{primaryKey}, and an array (a
+    \code{coord_array}) needs \code{foreignKeys} or a \code{sortOrder}.
+  \item One embedding of each dimension is read: the first
+    \code{embedding_table} of the samples is the \code{reducedDims} and the
+    first of the features the \code{rowLoadings}. A resource that no step of
+    reading a \code{summarized_experiment},
+    \code{ranged_summarized_experiment} or \code{single_cell_experiment} uses
+    (a second embedding, a table with no dimension that nothing refers to) is
+    left out of the object, with a \code{biocduckdb_lossy_warning} that names
+    it. Tables that \code{writeParquet()} wrote for the metadata are read.
+  \item A column of a table that the manifest gives \code{categories}, and
+    the type \code{string}, is a factor. The categories of a column of
+    another type are the values that it may hold, and it is read as it is.
+  \item The names of the columns that hold a partition are the writer's
+    choice; the manifest lists them under \code{partitioning}.
+}
+}
+
 \section{Conditions}{
 
 Every condition that BiocDuckDB signals on purpose has a specific class, then
@@ -289,7 +320,11 @@ specification (extended by the BiocDuckDB profile), parsing the
     \code{"nested_experiment"}); routes each resource to the
     appropriate low-level reader via \code{.readParquetResource}.
   \item \code{schema} — field definitions, primary keys, and BiocDuckDB
-    annotations (\code{genomicCoords}, \code{graphEdges}, \code{arrayItem}).
+    annotations (\code{genomicCoords}, \code{seqinfo}, \code{graphEdges},
+    \code{arrayItem}). A resource of ranges is read with its \code{seqinfo}
+    (the levels in order, with lengths, circularity and genome); a package
+    that records none gives the levels of the sequence names, and a package
+    that records neither gives the names that its data use, sorted.
 }
 }
 
