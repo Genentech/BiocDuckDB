@@ -131,6 +131,7 @@ importFrom(DBI,
   dbExecute,
   dbGetQuery,
   dbQuoteIdentifier,
+  dbQuoteString,
   dbWriteTable
 )
 importFrom(DelayedArray,
@@ -228,6 +229,15 @@ importFrom(S4Vectors,
   tail,
   wmsg
 )
+importFrom(Seqinfo,
+  Seqinfo,
+  genome,
+  isCircular,
+  seqinfo,
+  seqlengths,
+  seqlevels,
+  seqlevelsInUse
+)
 importFrom(SingleCellExperiment,
   "colPair<-",
   "colPairs<-",
@@ -272,6 +282,7 @@ importFrom(dplyr,
   all_of,
   collect,
   count,
+  distinct,
   filter,
   group_by,
   inner_join,

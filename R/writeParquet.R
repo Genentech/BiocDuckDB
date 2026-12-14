@@ -291,7 +291,12 @@
 #' \strong{\code{GenomicRanges} objects:} Writes genomic coordinates with proper
 #' column naming and schema properties (genomicCoords) that describe the mapping
 #' of genomic coordinate columns. Range metadata columns are written as regular
-#' columns in the output.
+#' columns in the output. The sequence information is written as \code{seqinfo}
+#' records, one for each level in the order of the levels, with its length,
+#' whether it is circular and its genome where they are known. It is left out
+#' when a reader would derive the same from the data: names alone, those in use,
+#' in sorted order. The coordinates are any integers, and a range of no width
+#' has \code{end = start - 1}.
 #'
 #' \strong{\code{GenomicRangesList} objects:} Separates list element metadata
 #' from ranges data, writing them to different paths with schema properties
@@ -378,7 +383,14 @@
 #'     written as \code{unbound} Parquet sidecars and referenced here via
 #'     \code{parquet_ref} stubs; mixed nested lists use a
 #'     \code{nested_mapping} wrapper that holds the members under a
-#'     \code{children} key.
+#'     \code{children} key. JSON has no \code{NaN} or infinity: such a number
+#'     written alone is the object \code{{"__type__": "nonfinite_float",
+#'     "value": "nan"}} (\code{"inf"}, \code{"-inf"}), which \code{readParquet}
+#'     reads back as the number. An item that cannot be written (\code{NULL}, a
+#'     lone \code{NA}, an empty list) is left out with a
+#'     \code{biocduckdb_lossy_warning}. A numeric vector with \code{NaN},
+#'     \code{Inf} or \code{NA} among its values is written with them as text,
+#'     and gives the same warning.
 #' }
 #'
 #' \strong{Per-resource fields} (each entry in the \code{resources} array):
@@ -553,6 +565,15 @@ function(x, path, ...)
     x
 }
 
+.metadataLeafLoss <- function(x) {
+    if (is.null(x))
+        return("it is NULL")
+    if (is.atomic(x) && is.null(dim(x)) && length(x) == 1L && is.na(x) &&
+        !(is.numeric(x) && is.nan(x)))
+        return("it is a missing value (NA)")
+    NULL
+}
+
 .isMetadataJsonLeaf <- function(x) {
     if (is.null(x) || .isMetadataTabular(x) || .isPlainMetadataList(x) || isS4(x))
         return(is.null(x))
@@ -583,8 +604,26 @@ function(x, path, ...)
 #' @importFrom S4Vectors metadata
 .serializeMetadataValue <- function(x, path, name, resources, ...) {
     if (.isMetadataJsonLeaf(x)) {
-        return(list(value = .metadataJsonValue(x), resources = resources,
-                    has_parquet = FALSE))
+        lost <- .metadataLeafLoss(x)
+        if (!is.null(lost)) {
+            .warnSuite("biocduckdb_lossy_warning",
+                       "Skipping metadata item '", name, "': ", lost,
+                       "; it will not be present in the read-back object's metadata().")
+            return(list(value = NULL, resources = resources,
+                        has_parquet = FALSE, skip = TRUE))
+        }
+        value <- .metadataJsonValue(x)
+        if (is.double(value) && length(value) == 1L && !is.finite(value)) {
+            value <- list("__type__" = "nonfinite_float",
+                          value = if (is.nan(value)) "nan"
+                                  else if (value > 0) "inf" else "-inf")
+        } else if (is.double(value) && length(value) > 1L && !all(is.finite(value))) {
+            .warnSuite("biocduckdb_lossy_warning",
+                       "Metadata item '", name, "' has NaN, Inf or NA among its numbers, ",
+                       "which are written as the text \"NaN\", \"Inf\" or \"NA\" and ",
+                       "read back as text.")
+        }
+        return(list(value = value, resources = resources, has_parquet = FALSE))
     }
     if (.isMetadataTabular(x)) {
         checkEntryNames("metadata items", name)
@@ -627,6 +666,10 @@ function(x, path, ...)
             child_has_parquet <- child_has_parquet || isTRUE(child$has_parquet)
         }
         if (length(children) == 0L) {
+            if (length(x) == 0L)
+                .warnSuite("biocduckdb_lossy_warning",
+                           "Skipping metadata item '", name, "': it is an empty list; ",
+                           "it will not be present in the read-back object's metadata().")
             return(list(value = NULL, resources = resources,
                         has_parquet = FALSE, skip = TRUE))
         }
@@ -1260,6 +1303,7 @@ function(x,
 
 #' @export
 #' @importClassesFrom DuckDBGRanges DuckDBGRanges
+#' @importFrom Seqinfo seqinfo
 #' @rdname writeParquet
 setMethod("writeParquet", "DuckDBGRanges",
 function(x,
@@ -1285,7 +1329,8 @@ function(x,
     if (is.null(resources))
         return(invisible(NULL))
     schema <- resources[[length(resources)]][["schema"]]
-    schema <- .addGenomicMetadata(schema)
+    schema <- .addGenomicMetadata(
+        schema, seqinfo = .seqinfoRecords(seqinfo(x), .seqnamesInUse(x)))
     resources[[length(resources)]][["schema"]] <- schema
     invisible(resources)
 })
@@ -1490,6 +1535,7 @@ function(x,
 
 #' @export
 #' @importClassesFrom GenomicRanges GenomicRanges
+#' @importFrom Seqinfo seqinfo seqlevelsInUse
 #' @rdname writeParquet
 setMethod("writeParquet", "GenomicRanges",
 function(x,
@@ -1523,7 +1569,8 @@ function(x,
     schema <- resources[[length(resources)]][["schema"]]
 
     # Add genomic metadata and constraints
-    schema <- .addGenomicMetadata(schema)
+    schema <- .addGenomicMetadata(
+        schema, seqinfo = .seqinfoRecords(seqinfo(x), seqlevelsInUse(x)))
 
     resources[[length(resources)]][["schema"]] <- schema
 

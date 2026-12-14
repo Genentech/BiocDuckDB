@@ -1,0 +1,90 @@
+{
+  "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
+  "model": "genomic_ranges",
+  "writer": {
+    "name": "scibis",
+    "version": "0.1.0",
+    "format_revision": 2
+  },
+  "resources": [
+    {
+      "name": "ranges",
+      "path": "ranges",
+      "dimension": "unbound",
+      "layout": "genomic_ranges",
+      "format": "parquet",
+      "mediatype": "application/vnd.apache.parquet",
+      "schema": {
+        "fields": [
+          {
+            "name": "seqnames",
+            "type": "string"
+          },
+          {
+            "name": "start",
+            "type": "integer",
+            "arrowType": "int64"
+          },
+          {
+            "name": "end",
+            "type": "integer",
+            "arrowType": "int64"
+          },
+          {
+            "name": "strand",
+            "type": "string"
+          },
+          {
+            "name": "score",
+            "type": "number",
+            "arrowType": "double"
+          },
+          {
+            "name": "__name__",
+            "type": "string"
+          }
+        ],
+        "genomicCoords": {
+          "seqname": "seqnames",
+          "start": "start",
+          "end": "end",
+          "strand": "strand"
+        },
+        "seqinfo": [
+          {
+            "seqname": "chr2",
+            "seqlength": 1000,
+            "isCircular": false,
+            "genome": "hg38"
+          },
+          {
+            "seqname": "chr10",
+            "seqlength": 2000,
+            "isCircular": false,
+            "genome": "hg38"
+          },
+          {
+            "seqname": "chr1",
+            "seqlength": 3000,
+            "isCircular": false,
+            "genome": "hg38"
+          },
+          {
+            "seqname": "chrM",
+            "seqlength": 16569,
+            "isCircular": true,
+            "genome": "hg38"
+          },
+          {
+            "seqname": "chrUnused",
+            "seqlength": 50,
+            "isCircular": false,
+            "genome": "hg38"
+          }
+        ]
+      },
+      "rows": 5,
+      "parts": 1
+    }
+  ]
+}

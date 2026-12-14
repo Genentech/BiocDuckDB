@@ -163,7 +163,7 @@ function(field, role = NULL, min_value = NULL, max_value = NULL,
     if (!is.null(role)) {
         constraints <- switch(role,
             "start" = ,
-            "end" = list(required = TRUE, minimum = 1L),
+            "end" = list(required = TRUE),
             "strand" = list(required = TRUE, enum = c("+", "-", "*")),
             "seqname" = list(required = TRUE),
             "percent" = list(minimum = 0, maximum = 100),
@@ -215,9 +215,35 @@ function(name, x, arrow_type = NULL, description = NULL, role = NULL, ...) {
 ### Schema Enhancement Helpers
 ###
 
+#' @importFrom Seqinfo genome isCircular seqlengths seqlevels
+.seqinfoRecords <- function(seqinfo, inuse) {
+    levels <- seqlevels(seqinfo)
+    lengths <- unname(seqlengths(seqinfo))
+    circular <- unname(isCircular(seqinfo))
+    genomes <- unname(genome(seqinfo))
+    known <- any(!is.na(lengths)) || any(!is.na(circular)) || any(!is.na(genomes))
+    if (!known && identical(levels, sort(as.character(inuse), method = "radix"))) {
+        return(NULL)
+    }
+    lapply(seq_along(levels), function(i) {
+        record <- list(seqname = levels[[i]])
+        if (!is.na(lengths[[i]])) record[["seqlength"]] <- lengths[[i]]
+        if (!is.na(circular[[i]])) record[["isCircular"]] <- circular[[i]]
+        if (!is.na(genomes[[i]])) record[["genome"]] <- genomes[[i]]
+        record
+    })
+}
+
+#' @importFrom DuckDBDataFrame tblconn
+#' @importFrom dplyr distinct pull select
+.seqnamesInUse <- function(x) {
+    conn <- tblconn(x@frame, select = TRUE)
+    pull(distinct(select(conn, !!as.name("seqnames"))))
+}
+
 .addGenomicMetadata <-
 function(schema, seqname = "seqnames", start = "start", end = "end",
-         strand = "strand")
+         strand = "strand", seqinfo = NULL)
 {
     schema[["genomicCoords"]] <- list(
         seqname = seqname,
@@ -225,6 +251,9 @@ function(schema, seqname = "seqnames", start = "start", end = "end",
         end = end,
         strand = strand
     )
+    if (!is.null(seqinfo)) {
+        schema[["seqinfo"]] <- seqinfo
+    }
 
     role_map <- list(
         seqname = "seqname",

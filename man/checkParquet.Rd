@@ -72,6 +72,26 @@ The checks, and the \code{check} that names each:
     only fill that \code{\link{readParquet}} reads.}
   \item{\code{duplicates}}{With \code{deep = TRUE}, no coordinate of an array
     (an assay) is held twice. Reads the index columns of the array.}
+  \item{\code{types}}{The \code{type} that a field declares, and its integer
+    \code{arrowType}, are what the Parquet footer holds: a number declared
+    over strings reads without an error and fails where a value is used.
+    Reads the footer of the first file.}
+  \item{\code{unread}}{A resource that \code{\link{readParquet}} does not
+    read into the object (a second embedding of a dimension, a table that
+    nothing refers to). A warning.}
+  \item{\code{coordinates}, \code{values}}{With \code{deep = TRUE}, an assay
+    of an experiment: the values of an index column are inside 1 to the
+    rows of the table that it refers to, none is missing, and no value is
+    missing.}
+  \item{\code{names}}{With \code{deep = TRUE}, the names of the rows of the
+    \code{features} and \code{samples} tables (their \code{primaryKey}) are
+    each there once.}
+  \item{\code{embedding}}{With \code{deep = TRUE}, an embedding has one row
+    for each row of its dimension, with keys 1 to n each once, and every row
+    has the same number of values.}
+  \item{\code{categories}}{With \code{deep = TRUE}, a column that declares
+    \code{categories} holds only values that it lists; any other reads as
+    \code{NA}.}
 }
 A nested experiment is checked as a package of its own, and its resources are
 named \code{<experiment>/<resource>}. A package on a remote path

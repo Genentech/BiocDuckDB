@@ -57,6 +57,26 @@
 #'     only fill that \code{\link{readParquet}} reads.}
 #'   \item{\code{duplicates}}{With \code{deep = TRUE}, no coordinate of an array
 #'     (an assay) is held twice. Reads the index columns of the array.}
+#'   \item{\code{types}}{The \code{type} that a field declares, and its integer
+#'     \code{arrowType}, are what the Parquet footer holds: a number declared
+#'     over strings reads without an error and fails where a value is used.
+#'     Reads the footer of the first file.}
+#'   \item{\code{unread}}{A resource that \code{\link{readParquet}} does not
+#'     read into the object (a second embedding of a dimension, a table that
+#'     nothing refers to). A warning.}
+#'   \item{\code{coordinates}, \code{values}}{With \code{deep = TRUE}, an assay
+#'     of an experiment: the values of an index column are inside 1 to the
+#'     rows of the table that it refers to, none is missing, and no value is
+#'     missing.}
+#'   \item{\code{names}}{With \code{deep = TRUE}, the names of the rows of the
+#'     \code{features} and \code{samples} tables (their \code{primaryKey}) are
+#'     each there once.}
+#'   \item{\code{embedding}}{With \code{deep = TRUE}, an embedding has one row
+#'     for each row of its dimension, with keys 1 to n each once, and every row
+#'     has the same number of values.}
+#'   \item{\code{categories}}{With \code{deep = TRUE}, a column that declares
+#'     \code{categories} holds only values that it lists; any other reads as
+#'     \code{NA}.}
 #' }
 #' A nested experiment is checked as a package of its own, and its resources are
 #' named \code{<experiment>/<resource>}. A package on a remote path
@@ -203,6 +223,201 @@ print.checkParquet <- function(x, ...) {
     for (res in resources) {
         out <- c(out, .checkResource(path, res, revision, deep))
     }
+    if (deep && isTRUE(package[["model"]] %in% .SE_MODELS)) {
+        out <- c(out, .checkContents(path, package))
+    }
+    out
+}
+
+.typeMatches <- function(declared, arrow_type) {
+    arrow_type <- sub("^dictionary<values=([^,]+),.*$", "\\1", arrow_type)
+    switch(declared,
+           number = grepl("^(u?int|float|double|halffloat|decimal)", arrow_type),
+           integer = grepl("^u?int", arrow_type),
+           boolean = arrow_type == "bool",
+           string = grepl("^(utf8|string|large_utf8|large_string|binary|large_binary)", arrow_type),
+           TRUE)
+}
+
+#' @importFrom DuckDBDataFrame parquetPartFiles readParquetSchema
+.declaredTypeProblems <- function(fullpath, res) {
+    fields <- res[["schema"]][["fields"]]
+    if (.isRemoteTarget(fullpath) || !file.exists(fullpath) || !is.list(fields))
+        return(character())
+    files <- tryCatch(parquetPartFiles(fullpath), error = function(e) character())
+    if (length(files) == 0L)
+        return(character())
+    actual <- tryCatch({
+        sch <- readParquetSchema(files[[1L]])
+        vapply(names(sch), function(n) sch$GetFieldByName(n)$type$ToString(), "")
+    }, error = function(e) NULL)
+    if (is.null(actual))
+        return(character())
+    out <- character()
+    for (f in fields) {
+        nm <- f[["name"]]
+        if (!.isString(nm) || !(nm %in% names(actual)))
+            next
+        arrow <- f[["arrowType"]]
+        if (.isString(arrow) && grepl("^u?int", arrow)) {
+            if (!identical(actual[[nm]], arrow))
+                out <- c(out, sprintf("the field '%s' is declared %s, but the file holds %s",
+                                      nm, arrow, actual[[nm]]))
+        } else if (.isString(f[["type"]]) && !.typeMatches(f[["type"]], actual[[nm]])) {
+            out <- c(out, sprintf("the field '%s' is declared %s, but the file holds %s",
+                                  nm, f[["type"]], actual[[nm]]))
+        }
+    }
+    out
+}
+
+### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+### Deep check: what the data of an experiment package holds
+###
+
+#' @importFrom DuckDBDataFrame DuckDBTable tblconn
+#' @importFrom dplyr collect summarize sql
+.resourceStats <- function(fullpath, exprs) {
+    tryCatch({
+        tab <- tblconn(DuckDBTable(fullpath), select = FALSE)
+        res <- collect(summarize(tab, !!!lapply(exprs, sql)))
+        if (nrow(res) == 1L) as.list(res) else NULL
+    }, error = function(e) NULL)
+}
+
+#' @importFrom DBI dbQuoteIdentifier dbQuoteString
+.checkContents <- function(path, package) {
+    out <- list()
+    resources <- Filter(function(r) is.list(r) && .isString(r[["name"]]) &&
+                            identical(r[["format"]], "parquet") &&
+                            is.list(r[["schema"]]) && !is.null(r[["path"]]),
+                        package[["resources"]] %||% list())
+    if (length(resources) == 0L)
+        return(out)
+    names(resources) <- vapply(resources, `[[`, character(1L), "name")
+    conn <- DuckDBDataFrame::acquireDuckDBConn()
+    q <- function(x) as.character(dbQuoteIdentifier(conn, x))
+    lit <- function(x) as.character(dbQuoteString(conn, x))
+    num <- function(x) if (is.null(x) || length(x) != 1L || is.na(x)) NA_real_ else as.numeric(x)
+    full <- function(res) file.path(path, res[["path"]])
+    add <- function(resource, check, message)
+        out[[length(out) + 1L]] <<- .problem(resource, "error", check, message)
+
+    # the number of rows of the dimension tables
+    nrows <- list()
+    for (nm in c("features", "samples")) {
+        res <- resources[[nm]]
+        if (is.null(res)) next
+        st <- .resourceStats(full(res), c(n = "count(*)"))
+        if (!is.null(st)) nrows[[nm]] <- num(st[["n"]])
+    }
+    dim_of <- c(feature = "features", sample = "samples")
+
+    for (res in resources) {
+        name <- res[["name"]]
+        schema <- res[["schema"]]
+        layout <- res[["layout"]]
+        fields <- schema[["fields"]]
+        if (!is.list(fields) || !all(vapply(fields, function(f) is.list(f) && .isString(f[["name"]]),
+                                            logical(1L))))
+            next
+        ftypes <- setNames(lapply(fields, `[[`, "type"), vapply(fields, `[[`, "", "name"))
+        partitions <- .schema_partitions(schema)
+        fp <- full(res)
+        if (.isRemoteTarget(fp) || !file.exists(fp)) next
+
+        # categories: a value that the declared categories do not list reads as NA
+        for (f in fields) {
+            cats <- f[["categories"]]
+            if (length(cats) == 0L || !identical(f[["type"]], "string") ||
+                (is.list(cats) && is.list(cats[[1L]])) || f[["name"]] %in% partitions)
+                next
+            col <- q(f[["name"]])
+            st <- .resourceStats(fp, c(bad = sprintf("sum(CASE WHEN %s IS NOT NULL AND %s NOT IN (%s) THEN 1 ELSE 0 END)",
+                                                     col, col,
+                                                     paste(lit(as.character(unlist(cats))), collapse = ", "))))
+            if (!is.null(st) && isTRUE(num(st[["bad"]]) > 0))
+                add(name, "categories",
+                    sprintf("the column '%s' holds %s value(s) that its categories do not list, which read as NA",
+                            f[["name"]], format(num(st[["bad"]]), scientific = FALSE)))
+        }
+
+        dimension <- res[["dimension"]]
+        pkey <- schema[["primaryKey"]]
+        keycol <- .schema_keycols(schema)[1L]
+
+        # the names of a dimension table
+        if (name %in% c("features", "samples") && .isString(pkey) && pkey %in% names(ftypes)) {
+            st <- .resourceStats(fp, c(n = "count(*)", d = sprintf("count(DISTINCT %s)", q(pkey)),
+                                       nas = sprintf("sum(CASE WHEN %s IS NULL THEN 1 ELSE 0 END)", q(pkey))))
+            if (!is.null(st) && isTRUE(num(st[["nas"]]) > 0))
+                add(name, "names", sprintf("the names in '%s' hold a missing value, and every row needs a name", pkey))
+            else if (!is.null(st) && isTRUE(num(st[["d"]]) != num(st[["n"]])))
+                add(name, "names", sprintf("the names in '%s' hold a repeated value, and the names of the rows are each held once", pkey))
+        }
+
+        # the assay: coordinates inside the dimensions, and every value held
+        if (identical(layout, "coord_array") && identical(dimension, "crossed")) {
+            fks <- schema[["foreignKeys"]]
+            keyed <- character()
+            for (fk in fks) {
+                fkf <- fk[["fields"]]
+                target <- fk[["reference"]][["resource"]]
+                if (!.isString(fkf) || !(fkf %in% names(ftypes))) next
+                keyed <- c(keyed, fkf)
+                n <- if (.isString(target)) nrows[[target]] else NULL
+                if (is.null(n) || is.na(n)) next
+                st <- .resourceStats(fp, c(lo = sprintf("min(%s)", q(fkf)), hi = sprintf("max(%s)", q(fkf)),
+                                           nas = sprintf("sum(CASE WHEN %s IS NULL THEN 1 ELSE 0 END)", q(fkf))))
+                if (is.null(st)) next
+                lo <- num(st[["lo"]]); hi <- num(st[["hi"]])
+                if (isTRUE(num(st[["nas"]]) > 0)) {
+                    add(name, "coordinates", sprintf("the index column '%s' holds a missing value", fkf))
+                } else if (isTRUE(lo < 1) || isTRUE(hi > n)) {
+                    add(name, "coordinates",
+                        sprintf("the index column '%s' holds values from %s to %s, outside 1 to %s, the rows of '%s'",
+                                fkf, format(lo, scientific = FALSE), format(hi, scientific = FALSE),
+                                format(n, scientific = FALSE), target))
+                }
+            }
+            for (v in setdiff(names(ftypes), c(keyed, partitions))) {
+                st <- .resourceStats(fp, c(nas = sprintf("sum(CASE WHEN %s IS NULL THEN 1 ELSE 0 END)", q(v))))
+                if (!is.null(st) && isTRUE(num(st[["nas"]]) > 0))
+                    add(name, "values", sprintf("the value column '%s' holds %s missing value(s), and an assay holds a value at every coordinate it lists",
+                                                v, format(num(st[["nas"]]), scientific = FALSE)))
+            }
+        }
+
+        # an embedding: one row for each row of its dimension, of one length
+        if (identical(layout, "embedding_table") && isTRUE(dimension %in% names(dim_of)) &&
+            .isString(keycol) && keycol %in% names(ftypes)) {
+            target <- dim_of[[dimension]]
+            n <- nrows[[target]]
+            st <- .resourceStats(fp, c(rows = "count(*)", d = sprintf("count(DISTINCT %s)", q(keycol)),
+                                       lo = sprintf("min(%s)", q(keycol)), hi = sprintf("max(%s)", q(keycol)),
+                                       nas = sprintf("sum(CASE WHEN %s IS NULL THEN 1 ELSE 0 END)", q(keycol))))
+            if (!is.null(st) && !is.null(n) && !is.na(n)) {
+                if (isTRUE(num(st[["nas"]]) > 0) || isTRUE(num(st[["d"]]) != num(st[["rows"]])) ||
+                    isTRUE(num(st[["lo"]]) < 1) || isTRUE(num(st[["hi"]]) > n) ||
+                    isTRUE(num(st[["rows"]]) != n))
+                    add(name, "embedding",
+                        sprintf("its key column '%s' must hold each of the integers 1 to %s once, one for each row of '%s', and it holds %s rows with values from %s to %s",
+                                keycol, format(n, scientific = FALSE), target,
+                                format(num(st[["rows"]]), scientific = FALSE),
+                                format(num(st[["lo"]]), scientific = FALSE),
+                                format(num(st[["hi"]]), scientific = FALSE)))
+            }
+            for (v in .schema_datacols(schema)) {
+                if (!identical(ftypes[[v]], "array")) next
+                st <- .resourceStats(fp, c(lo = sprintf("min(len(%s))", q(v)), hi = sprintf("max(len(%s))", q(v)),
+                                           nas = sprintf("sum(CASE WHEN %s IS NULL THEN 1 ELSE 0 END)", q(v))))
+                if (!is.null(st) && (isTRUE(num(st[["nas"]]) > 0) || isTRUE(num(st[["lo"]]) != num(st[["hi"]]))))
+                    add(name, "embedding",
+                        sprintf("the embedding '%s' has rows of different lengths or a missing row, and every row holds the same number of values",
+                                v))
+            }
+        }
+    }
     out
 }
 
@@ -270,6 +485,11 @@ print.checkParquet <- function(x, ...) {
 
     if (isTRUE(res[["layout"]] %in% c("data_frame", "embedding_table", "nested_data_frame"))) {
         out <- c(out, .conditionsOf(.checkSchemaDrift(full, res), name, "columns"))
+    }
+    if (isTRUE(res[["layout"]] %in% c("data_frame", "embedding_table", "coord_array",
+                                      "genomic_ranges", "genomic_ranges_list"))) {
+        out <- c(out, lapply(.declaredTypeProblems(full, res), function(m)
+            .problem(name, "error", "types", m)))
     }
     if (identical(res[["layout"]], "coord_array")) {
         problem <- .fillProblem(res)
