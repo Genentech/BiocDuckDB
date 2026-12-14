@@ -1,6 +1,6 @@
 Package: BiocDuckDB
-Version: 1.1.10
-Date: 2026-12-13
+Version: 1.1.11
+Date: 2026-12-14
 Title: Bioconductor DuckDB Integration and High-Level I/O
 Description:
     Integration package providing high-level Parquet I/O functions and optimized

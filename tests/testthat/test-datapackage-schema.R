@@ -250,3 +250,58 @@ test_that("the profile checks the metadata stubs", {
     expect_false(validator$validate(pkg(
         list(g = list(`__type__` = "nested_mapping", a = 1)))))
 })
+
+test_that("the profile accepts the arrowType values that writers record, and refuses others", {
+    validator <- .profileValidator()
+    manifest <- function(arrow) {
+        sprintf(paste0('{"resources": [{"name": "t", "path": "t", "schema": {"fields": ',
+                       '[{"name": "a", "type": "number", "arrowType": "%s"}]}}]}'), arrow)
+    }
+    ok <- c("int8", "uint64", "halffloat", "float", "double", "date32[day]", "date64[ms]",
+            "time32[s]", "time64[us]", "timestamp[ns]", "timestamp[us,UTC]", "duration[ms]")
+    for (x in ok)
+        expect_true(validator$validate(manifest(x)), info = x)
+    for (x in c("int128", "float32", "Double", "timestamp[]", "timestamp[ns", "time32[us]", ""))
+        expect_false(validator$validate(manifest(x)), info = x)
+})
+
+test_that("a ranges package with seqinfo conforms, and the profile checks the records", {
+    validator <- .profileValidator()
+    skip_if_not_installed("GenomicRanges")
+    gr <- GenomicRanges::GRanges(
+        c("chr2", "chr10", "chr1"), IRanges::IRanges(c(5, 10, 3), c(9, 14, 7)),
+        seqinfo = Seqinfo::Seqinfo(c("chr2", "chr10", "chr1", "chrUnused"),
+                                         seqlengths = c(1000, 2000, 3000, 50),
+                                         isCircular = c(FALSE, FALSE, TRUE, FALSE),
+                                         genome = "hg38"))
+    se <- SummarizedExperiment::SummarizedExperiment(
+        assays = list(counts = matrix(1:6, 3, 2, dimnames = list(NULL, c("a", "b")))), rowRanges = gr)
+    tmpdir <- tempfile()
+    on.exit(unlink(tmpdir, recursive = TRUE))
+    writeParquet(se, tmpdir)
+    expect_true(.validateDataPackage(validator, tmpdir))
+    dp <- jsonlite::read_json(file.path(tmpdir, "datapackage.json"))
+    ranges <- Filter(function(r) identical(r$layout, "genomic_ranges"), dp$resources)[[1L]]
+    expect_length(ranges$schema$seqinfo, 4L)
+
+    # a record needs its name, and the lengths are integers of no sign below 0
+    broken <- function(FUN) {
+        dp2 <- dp
+        i <- which(vapply(dp2$resources, function(r) identical(r$layout, "genomic_ranges"), NA))
+        dp2$resources[[i]]$schema$seqinfo <- FUN(dp2$resources[[i]]$schema$seqinfo)
+        validator$validate(jsonlite::toJSON(dp2, auto_unbox = TRUE, null = "null", digits = NA))
+    }
+    expect_false(broken(function(s) { s[[1L]]$seqname <- NULL; s }))
+    expect_false(broken(function(s) { s[[1L]]$seqlength <- -1L; s }))
+    expect_false(broken(function(s) { s[[1L]]$isCircular <- "no"; s }))
+})
+
+test_that("the layout description lists what each layout is read as", {
+    profile <- jsonlite::read_json(system.file("schema", "biocduckdb-profile.json", package = "BiocDuckDB"))
+    layout <- profile[["$defs"]][["biocduckdb_resource"]][["properties"]][["layout"]]
+    desc <- layout[["description"]]
+    for (l in unlist(layout[["enum"]]))
+        if (!l %in% c("transposed_data_frame", "spatial_element_registry"))
+            expect_true(grepl(l, desc, fixed = TRUE), info = l)
+    expect_false(grepl("storage patterns documentation", desc, fixed = TRUE))
+})

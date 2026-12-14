@@ -1,3 +1,26 @@
+# BiocDuckDB 1.1.11
+
+## Profile
+
+The profile in `inst/schema/biocduckdb-profile.json` states more of what the readers and writers
+already did. No revision of the format changes, and every package that validated still does.
+
+- `seqinfo` is declared on the schema of a ranges table: one record for each sequence level, in
+  the order of the levels, with `seqlength`, `isCircular` and `genome` where they are known, and
+  left out when a reader would derive the same from the data.
+- The coordinate and strand contract of a ranges table is in the description of `genomicCoords`:
+  integers of any sign, 1-based and inclusive, a range with `end = start - 1` is empty, a
+  strand is `+`, `-` or `*`, and any other value is a strand of its own.
+- `arrowType` accepts the width of a floating point field and the unit of a date, time,
+  timestamp or duration field, as well as the integer widths. Writers record them, and the
+  enum of integer widths refused every such package. BiocDuckDB reads `arrowType` on integer
+  fields only.
+- The description of `layout` carries the table that it used to point at and that did not exist:
+  what each dimension and layout is read as (the R accessor, and the AnnData slot it
+  corresponds to), and that the resources named `features` and `samples` are found by name.
+- The description of a field says that `title` on the `__name__` field of a dimension table may
+  hold the name of the row labels as a whole. BiocDuckDB neither reads nor writes it.
+
 # BiocDuckDB 1.1.10
 
 ## Bug fixes
