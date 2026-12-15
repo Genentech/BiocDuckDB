@@ -133,3 +133,43 @@ test_that("initializeOptions get/set round-trips", {
     initializeOptions("realize", FALSE)
     expect_identical(initializeOptions("realize"), FALSE)
 })
+
+test_that(".keyPositions is match() on every key column, and skips the hash only for 1..n", {
+    kp <- BiocDuckDB:::.keyPositions
+    keys <- setNames(1:6, letters[1:6])
+    for (v in list(c(3L, 1L, 6L, 3L), c(3, 1, 6, 3), c(2L, NA, 4L), integer(), c(7L, 2L), c(0L, 2L), c(1.5, 2), NA_integer_)) {
+        expect_identical(kp(v, keys), match(v, unname(keys)), info = paste(format(v), collapse = " "))
+    }
+    # an integer64 is read as the number it holds
+    expect_identical(kp(bit64::as.integer64(c(4, 2, 2)), keys), c(4L, 2L, 2L))
+    expect_identical(kp(bit64::as.integer64(c(4, 9)), keys), c(4L, NA))
+    # keys that are not exactly 1..n are looked up
+    for (k in list(c(5L, 2L, 9L), 2:7, c(1L, 3L, 5L, 6L), c(1L, 2L, 4L, 3L), c(1L, NA, 3L), 1:6 + 0.5)) {
+        v <- c(2L, 3L, 9L, 5L, 7L)
+        expect_identical(kp(v, setNames(k, letters[seq_along(k)])), match(v, k), info = paste(format(k), collapse = " "))
+    }
+    # string keys are looked up
+    expect_identical(kp(c("b", "z", "a"), setNames(c("a", "b", "c"), c("x", "y", "z"))), c(2L, NA, 1L))
+})
+
+test_that("the sparse matrix of an int64-keyed table is the one of an int32-keyed table", {
+    skip_if_not_installed("bit64")
+    m <- Matrix::rsparsematrix(40L, 15L, 0.2, rand.x = function(n) rpois(n, 5) + 1)
+    dimnames(m) <- list(sprintf("g%02d", 1:40), sprintf("c%02d", 1:15))
+    s <- as(m, "TsparseMatrix")
+    df <- data.frame(index1 = s@i + 1L, index2 = s@j + 1L, value = s@x)
+    keycols <- list(index1 = setNames(1:40, rownames(m)), index2 = setNames(1:15, colnames(m)))
+    read_with <- function(d) {
+        p <- tempfile(fileext = ".parquet")
+        arrow::write_parquet(d, p)
+        BiocDuckDB:::.duckdb_seed_to_sparse_matrix(
+            DuckDBArray::DuckDBMatrix(p, datacol = "value", keycols = keycols)@seed, 2^31)
+    }
+    a <- read_with(df)
+    df64 <- df
+    df64$index1 <- bit64::as.integer64(df$index1)
+    df64$index2 <- bit64::as.integer64(df$index2)
+    b <- read_with(df64)
+    expect_identical(a, b)
+    expect_equal(as.matrix(a), as.matrix(m), ignore_attr = FALSE)
+})

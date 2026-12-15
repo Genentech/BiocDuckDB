@@ -1007,3 +1007,53 @@ test_that("an experiment that is read lazily and written again keeps its sample 
     expect_equal(unname(m2), unname(m1))
     expect_equal(m2[, cells], counts[, cells], check.attributes = FALSE)
 })
+
+# ==============================================================================
+# Rewriting a lazy package
+# ==============================================================================
+
+test_that("an assay of a rewritten lazy package states no labels, and a standalone matrix keeps them", {
+    set.seed(11)
+    counts <- matrix(rpois(30, 3), 5, 6, dimnames = list(paste0("g", 1:5), paste0("c", 1:6)))
+    sce <- SingleCellExperiment(assays = list(counts = counts))
+    src <- tempfile(); out <- tempfile()
+    on.exit(unlink(c(src, out), recursive = TRUE))
+    writeParquet(sce, src)
+    lz <- readParquet(src)
+    writeParquet(lz, out)
+    fields <- function(dir) {
+        dp <- jsonlite::read_json(file.path(dir, "datapackage.json"))
+        r <- dp$resources[[which(vapply(dp$resources, `[[`, "", "layout") == "coord_array")]]
+        r$schema$fields
+    }
+    # the in-memory writer and the lazy writer give the same descriptor of the assay
+    expect_identical(fields(out), fields(src))
+    expect_null(fields(out)[[1L]]$categories)
+    again <- readParquet(out)
+    expect_identical(dimnames(again), dimnames(sce))
+    expect_equal(unname(as.matrix(counts(again))), unname(counts))
+
+    # labels on a standalone matrix are still part of the descriptor
+    res <- writeParquet(counts, tempfile(), indexcols = c("i", "j"))
+    expect_identical(vapply(res[[1L]]$schema$fields[[1L]]$categories, `[[`, "", "label"), rownames(counts))
+    # and a failed rewrite leaves the switch off
+    expect_true(isTRUE(BiocDuckDB:::.assayWriteState$labels))
+})
+
+test_that("embeddings are written in row groups of 65,536 rows, other tables in larger ones", {
+    n <- 70000L
+    m <- Matrix::sparseMatrix(i = c(1L, 2L), j = c(1L, n), x = c(1, 2), dims = c(2L, n),
+                      dimnames = list(c("a", "b"), sprintf("c%05d", seq_len(n))))
+    sce <- SingleCellExperiment(assays = list(counts = m))
+    reducedDim(sce, "PCA") <- matrix(seq_len(n * 2L) / 7, n, 2L)
+    out <- tempfile()
+    on.exit(unlink(out, recursive = TRUE))
+    writeParquet(sce, out)
+    groups <- function(res) {
+        f <- list.files(file.path(out, res), pattern = "[.]parquet$", full.names = TRUE)
+        sum(vapply(f, function(x) arrow::ParquetFileReader$create(x)$num_row_groups, 1L))
+    }
+    expect_identical(groups("sample_embeddings"), 2L)
+    expect_identical(groups("samples"), 1L)
+    expect_equal(unname(as.matrix(reducedDim(readParquet(out), "PCA"))), unname(reducedDim(sce, "PCA")))
+})

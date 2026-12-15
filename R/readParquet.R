@@ -355,15 +355,56 @@ function(path,
               "spatial_shapes", "spatial_raster_ref", "spatial_label_coord",
               "spatial_element_registry", "nested_data_frame", "nested_experiment")
 
+.JSON_STUBS <- c("NA", "NaN", "Inf", "-Inf")
+
+.simplifyParsed <- function(x, state) {
+    if (!is.list(x) || !length(x))
+        return(x)
+    nms <- names(x)
+    if (is.null(nms)) {
+        if (any(vapply(x, is.null, NA))) {
+            state$unsure <- TRUE
+            return(x)
+        }
+        if (!any(vapply(x, is.list, NA))) {
+            out <- unlist(x, recursive = FALSE, use.names = FALSE)
+            if (is.character(out) && any(out %in% .JSON_STUBS))
+                state$unsure <- TRUE
+            return(out)
+        }
+        out <- lapply(x, .simplifyParsed, state = state)
+        empty <- vapply(out, identical, NA, list())
+        if (any(empty) && !all(empty))
+            state$unsure <- TRUE
+        out
+    } else {
+        if ("$date" %in% nms)
+            state$unsure <- TRUE
+        nested <- vapply(x, is.list, NA)
+        if (any(nested))
+            x[nested] <- lapply(x[nested], .simplifyParsed, state = state)
+        x
+    }
+}
+
+#' @importFrom jsonlite fromJSON parse_json
+.fromManifestJSON <- function(text) {
+    state <- new.env(parent = emptyenv())
+    state$unsure <- FALSE
+    out <- .simplifyParsed(parse_json(text), state)
+    if (state$unsure)
+        out <- fromJSON(text, simplifyVector = TRUE, simplifyDataFrame = FALSE,
+                        simplifyMatrix = FALSE)
+    out
+}
+
 .parseManifest <- function(text, where) {
-    tryCatch(fromJSON(text, simplifyVector = TRUE, simplifyDataFrame = FALSE,
-                      simplifyMatrix = FALSE),
+    tryCatch(.fromManifestJSON(text),
              error = function(e)
                  .manifestError("'", where, "' is not valid JSON: ",
                                 sub("\n.*$", "", conditionMessage(e))))
 }
 
-#' @importFrom jsonlite fromJSON
 #' @importFrom DBI dbGetQuery
 #' @importFrom DuckDBDataFrame acquireDuckDBConn configureCloud redactSecrets
 .readDatapackage <- function(path) {
@@ -1295,9 +1336,17 @@ function(path,
             if (is.null(x[["categories"]])) {
                 NULL
             } else {
-                sapply(x[["categories"]], function(y) {
-                    sort(setNames(y[["value"]], y[["label"]]))
-                })
+                cats <- x[["categories"]]
+                vals <- lapply(cats, `[[`, "value")
+                labs <- lapply(cats, `[[`, "label")
+                if (length(cats) > 0L && all(lengths(vals) == 1L) && all(lengths(labs) == 1L) &&
+                    !anyNA(unlist(vals))) {
+                    setNames(unlist(vals), unlist(labs))
+                } else {
+                    sapply(cats, function(y) {
+                        sort(setNames(y[["value"]], y[["label"]]))
+                    })
+                }
             }
         })
     }

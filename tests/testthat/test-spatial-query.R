@@ -6,7 +6,7 @@
 # A points-only lazy (DuckDB-backed) MASE, so the DuckDB query paths are exercised
 # without the geometry-write path (which needs the spatial extension). Two point
 # regions let us test element_type/region resolution + RI.
-.lazyPointsMASE <- function() {
+.lazyPointsMASE <- function(lazy = TRUE) {
     skip_if_not_installed("MultiAssaySpatialExperiment")
     mat <- matrix(1:9, 3, 3,
         dimnames = list(paste0("G", 1:3), c("A", "B", "C")))
@@ -30,6 +30,8 @@
             "points/centroids" = list(
                 global = list(type = "identity"),
                 scaled = list(type = "scale", scale = c(2, 2))))))
+    if (!lazy)
+        return(mase)
     path <- file.path(tempdir(), paste0("mase_q_", sample.int(1e6, 1L)))
     BiocDuckDB::writeParquet(mase, path)
     out <- BiocDuckDB::readParquet(path)
@@ -137,4 +139,45 @@ test_that("spatialElementJoin joins across elements with CT alignment", {
                               coordinate_system = "global")
     expect_equal(length(idx), 3L)
     expect_true("global" %in% spatialCoordinateSystems(mase))
+})
+
+test_that("subsetByBoundingBox and subsetByPolygon of a lazy MASE keep what the in-memory ones keep", {
+    skip_if_not_installed("sf")
+    lazy <- .lazyPointsMASE()
+    mem <- .lazyPointsMASE(lazy = FALSE)
+    expect_true(BiocDuckDB:::.maseHasLazyLayers(lazy))
+    expect_false(BiocDuckDB:::.maseHasLazyLayers(mem))
+    same <- function(a, b) {
+        expect_identical(colnames(MultiAssayExperiment::experiments(a)[["assay1"]]),
+                         colnames(MultiAssayExperiment::experiments(b)[["assay1"]]))
+        expect_identical(as.data.frame(spatialMap(a))[, c("assay", "colname", "region", "instance_id")],
+                         as.data.frame(spatialMap(b))[, c("assay", "colname", "region", "instance_id")])
+        for (nm in names(spatialPoints(b))) {
+            da <- as.data.frame(spatialPoints(a)[[nm]])
+            db <- as.data.frame(spatialPoints(b)[[nm]])
+            expect_identical(sort(da$instance_id), sort(db$instance_id))
+        }
+    }
+    for (b in list(c(2, 3, 2, 3), c(0, 10, 0, 10), c(1, 2, 1, 2), c(100, 101, 100, 101))) {
+        la <- subsetByBoundingBox(lazy, b[1], b[2], b[3], b[4])
+        me <- subsetByBoundingBox(mem, b[1], b[2], b[3], b[4])
+        if (nrow(spatialMap(me)) > 0L)
+            same(la, me)
+        expect_identical(nrow(spatialMap(la)) > 0L, nrow(spatialMap(me)) > 0L, info = paste(b, collapse = ","))
+    }
+    poly <- sf::st_polygon(list(rbind(c(1, 1), c(3, 1), c(3, 3), c(1, 3), c(1, 1))))
+    same(subsetByPolygon(lazy, poly), subsetByPolygon(mem, poly))
+})
+
+test_that(".propagateSpatialSubset reads the region of a spatialMap row as the region it names", {
+    mem <- .lazyPointsMASE(lazy = FALSE)
+    sm <- spatialMap(mem)
+    # two regions, listed in an order other than the one of the factor levels
+    sm$region <- factor(rep(c("nuclei", "centroids", "centroids"), length.out = nrow(sm)),
+                        levels = c("centroids", "nuclei"))
+    mem <- MultiAssaySpatialExperiment::`spatialMap<-`(mem, value = sm)
+    kept <- BiocDuckDB:::.propagateSpatialSubset(mem, list(nuclei = "A", centroids = c("B", "C")))
+    expect_identical(sort(as.data.frame(spatialMap(kept))$colname), c("A", "B", "C"))
+    kept <- BiocDuckDB:::.propagateSpatialSubset(mem, list(nuclei = character(), centroids = "B"))
+    expect_identical(as.data.frame(spatialMap(kept))$colname, "B")
 })

@@ -36,12 +36,16 @@ replaceSlots <- BiocGenerics:::replaceSlots
     spmap <- MultiAssaySpatialExperiment::spatialMap(mase)
     if (is.null(spmap) || nrow(spmap) == 0L)
         return(mase)
-    keep_sp <- vapply(seq_len(nrow(spmap)), function(i) {
-        reg <- spmap[i, "region"]
-        inst <- spmap[i, "instance_id"]
-        kept <- retained_by_region[[reg]]
-        !is.null(kept) && inst %in% kept
-    }, logical(1L))
+    reg <- as.character(spmap[["region"]])
+    inst <- spmap[["instance_id"]]
+    keep_sp <- logical(length(reg))
+    for (r in unique(reg[!is.na(reg)])) {
+        kept <- retained_by_region[[r]]
+        if (!is.null(kept)) {
+            w <- which(reg == r)
+            keep_sp[w] <- inst[w] %in% kept
+        }
+    }
     spmap <- spmap[keep_sp, , drop = FALSE]
     if (nrow(spmap) == 0L)
         return(mase)

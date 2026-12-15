@@ -768,7 +768,11 @@ function(x,
     .columnNames(c(indexcols, datacol), 1L, "index and value columns")
 
     # Manage dimnames
-    dimnames_x <- dimnames(x) %||% lapply(dim(x), function(d) NULL)
+    dimnames_x <- if (isFALSE(.assayWriteState$labels)) {
+        lapply(dim(x), function(d) NULL)
+    } else {
+        dimnames(x) %||% lapply(dim(x), function(d) NULL)
+    }
     dimnames(x) <- lapply(dim(x), function(d) as.character(seq_len(d)))
 
     # Write array in coordinate format
@@ -1076,7 +1080,8 @@ function(x, path, indexcol, keycol, dimtbl, name, dimension, layout,
                 # the coord path's fixed 491520 (writeCoordArray-duckdb.R).
                 dots <- list(...)
                 if (is.null(dots[["chunk_size"]])) {
-                    dots[["chunk_size"]] <- 491520L
+                    dots[["chunk_size"]] <-
+                        if (identical(layout, "embedding_table")) 65536L else 491520L
                 }
                 do.call(write_parquet, c(list(write_obj, prep$pq_path,
                         compression = cmp[["compression"]],
@@ -1704,6 +1709,9 @@ function(x,
 ### Assays objects
 ###
 
+.assayWriteState <- new.env(parent = emptyenv())
+.assayWriteState$labels <- TRUE
+
 #' @export
 #' @importClassesFrom S4Vectors DataFrame TransposedDataFrame
 #' @importClassesFrom SummarizedExperiment Assays
@@ -1744,6 +1752,8 @@ function(x,
         } else {
             # Array-like object
             dimnames(x_i) <- NULL
+            .assayWriteState$labels <- FALSE
+            on.exit(.assayWriteState$labels <- TRUE, add = TRUE)
             resources <- c(resources,
                            callGeneric(x_i, path = file.path(path, path_i),
                                        indexcols = indexcols,
