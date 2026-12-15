@@ -1,3 +1,33 @@
+# BiocDuckDB 1.0.12
+
+## Performance
+
+- Rewriting a lazy `SingleCellExperiment` or `MultiAssayExperiment` with `writeParquet()`
+  no longer copies the categories of its columns into the descriptor of every resource
+  (a lazy 200 x 50,000 object: 3.45 s to 0.76 s; `datapackage.json` of a large object
+  5.0 MB to 4 KB).
+- Embedding tables are written with row groups of 65,536 rows, so a slice of a few
+  thousand cells reads 1 row group and not the whole file.
+- `subsetByBoundingBox()` of a lazy spatial object takes the retained ids in one query
+  and propagates them to the other layers with fewer statements (5,000 cells:
+  7.6 s to 0.16 s).
+- `readParquet()` of a spatial experiment is 23% faster, and the manifest is parsed in
+  40% of the time.
+- `.duckdb_seed_to_sparse_matrix()` builds the sparse matrix from the entries
+  with fewer passes over them (900,000 entries: 0.19 s to 0.12 s with 32-bit keys,
+  0.40 s to 0.16 s with 64-bit keys).
+- The group means, detection counts and variances of a `DuckDBMatrix` that `scran`
+  methods ask for are one query of a few hundred characters of SQL where the SQL was
+  tens of thousands of characters (0.39 s to 0.09 s), and the marker statistics are
+  computed with fewer statements (`scoreMarkers`: 1.07 s to 0.45 s for 200 blocks;
+  pairwise AUC 0.34 s to 0.18 s).
+
+## Bug fixes
+
+- Propagating a spatial subset to the spatial map of a `MultiAssaySpatialExperiment`
+  whose `region` column is a factor kept the wrong rows: the retained ids were looked
+  up by the integer codes of the factor and not by its labels.
+
 # BiocDuckDB 1.0.11
 
 ## Profile

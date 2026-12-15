@@ -416,7 +416,8 @@ NULL
 .fused_group_variance_stats <-
 function(conn, db_conn, row_key, col_key, value_expr, assign_df, id_col,
          col_ids, group_sizes, col_names, ngenes, rnames, row_keyvals,
-         fill, inner = FALSE, mutate_expr = NULL, skip_empty_groups = FALSE)
+         fill, inner = FALSE, mutate_expr = NULL, skip_empty_groups = FALSE,
+         detect_threshold = NULL)
 {
     assign_tbl_name <- .register_temp_table(db_conn, assign_df, "assign")
     on.exit(.unregister_temp_tables(db_conn, assign_tbl_name), add = TRUE)
@@ -439,6 +440,10 @@ function(conn, db_conn, row_key, col_key, value_expr, assign_df, id_col,
         sum_y = call("sum", value_expr, na.rm = TRUE),
         S2 = call("coalesce", call("var_samp", value_expr), 0)
     )
+    if (!is.null(detect_threshold)) {
+        aggr$n_det <- call("sum", call("as.integer", call(">", value_expr, detect_threshold)),
+                           na.rm = TRUE)
+    }
     result <- group_by(joined, !!row_sym, !!id_sym)
     result <- summarize(result, !!!aggr, .groups = "drop")
     result <- collect(result)
@@ -453,13 +458,21 @@ function(conn, db_conn, row_key, col_key, value_expr, assign_df, id_col,
                     dimnames = list(rnames, col_names))
     vars <- matrix(NA_real_, nrow = ngenes, ncol = length(col_ids),
                    dimnames = list(rnames, col_names))
+    ndetected <- NULL
+    fill_detected <- 0L
+    if (!is.null(detect_threshold)) {
+        fill_detected <- as.integer(fill > detect_threshold)
+        ndetected <- matrix(0L, nrow = ngenes, ncol = length(col_ids),
+                            dimnames = list(rnames, col_names))
+    }
+    by_group <- split(seq_len(nrow(result)), result[[id_col]])
 
     for (pos in seq_along(col_ids)) {
         g <- col_ids[pos]
         k <- group_sizes[[pos]]
         if (skip_empty_groups && k == 0L) next
 
-        sub <- result[result[[id_col]] == g, , drop = FALSE]
+        sub <- result[by_group[[as.character(g)]], , drop = FALSE]
         n <- numeric(ngenes)
         sum_y <- numeric(ngenes)
         S2 <- numeric(ngenes)
@@ -468,6 +481,13 @@ function(conn, db_conn, row_key, col_key, value_expr, assign_df, id_col,
             n[row_idx] <- sub$stored_n
             sum_y[row_idx] <- sub$sum_y
             S2[row_idx] <- sub$S2
+        }
+        if (!is.null(ndetected)) {
+            det <- rep(fill_detected * k, ngenes)
+            if (nrow(sub) > 0L) {
+                det[row_idx] <- as.integer(sub$n_det) + fill_detected * (k - n[row_idx])
+            }
+            ndetected[, pos] <- det
         }
 
         mu <- (sum_y + fill * (k - n)) / k
@@ -483,7 +503,7 @@ function(conn, db_conn, row_key, col_key, value_expr, assign_df, id_col,
         vars[, pos] <- sum_sq_dev_full / (k - 1)
     }
 
-    list(means = means, vars = vars)
+    list(means = means, vars = vars, ndetected = ndetected)
 }
 
 # Compute per-gene means and variances, optionally by block.
@@ -1071,7 +1091,7 @@ function(stats, group_levels, direction, lfc, std.lfc, log.p, gene.names)
 
 # Compute per-gene detection counts by group (for binomial tests)
 #' @importFrom DuckDBDataFrame tblconn
-#' @importFrom dplyr collect filter group_by left_join summarize
+#' @importFrom dplyr collect filter group_by inner_join left_join summarize
 #' @importFrom stats setNames
 .compute_group_detection_stats_DuckDBMatrix <-
 function(x, groups, block = NULL, subset.row = NULL, threshold = 1e-8)
@@ -1132,9 +1152,7 @@ function(x, groups, block = NULL, subset.row = NULL, threshold = 1e-8)
         stored_n = call("n")
     )
 
-    result <- conn
-    result <- filter(result, !!as.name(col_key) %in% local(group_df[[col_key]]))
-    result <- left_join(result, group_df, by = col_key, copy = TRUE)
+    result <- inner_join(conn, group_df, by = col_key, copy = TRUE)
     result <- group_by(result, !!row_sym, !!group_sym)
     result <- summarize(result, !!!aggr, .groups = "drop")
     result <- collect(result)
@@ -1197,18 +1215,13 @@ function(x, groups, block = NULL, subset.row = NULL, threshold = 1e-8)
     if (!is.null(subset.row)) {
         x <- x[subset.row, , drop = FALSE]
     }
-
     ncells <- ncol(x)
     ngenes <- nrow(x)
     rnames <- rownames(x)
-
     if (length(groups) != ncells) {
         stop("length of 'groups' does not equal 'ncol(x)'")
     }
-
-    # Extract table metadata (REFACTORED)
     meta <- .extract_table_metadata(x)
-    ddb_table <- meta$table
     row_key <- meta$row_key
     col_key <- meta$col_key
     row_keycol <- meta$row_keycol
@@ -1216,7 +1229,6 @@ function(x, groups, block = NULL, subset.row = NULL, threshold = 1e-8)
     datacol <- meta$datacol
     fill <- meta$fill
 
-    # Prepare group × block factor (REFACTORED)
     gb_info <- .prepare_group_block_factor(groups, block, ncells)
     combined <- gb_info$combined
     combined_levels <- gb_info$combined_levels
@@ -1226,7 +1238,6 @@ function(x, groups, block = NULL, subset.row = NULL, threshold = 1e-8)
     group_sizes <- gb_info$group_sizes
     valid <- gb_info$valid
 
-    # Create group assignment data frame
     group_df <- data.frame(
         col_idx = unname(col_keycol),
         group_id = as.character(combined),
@@ -1237,145 +1248,24 @@ function(x, groups, block = NULL, subset.row = NULL, threshold = 1e-8)
         group_df <- group_df[valid, , drop = FALSE]
     }
 
-    conn <- tblconn(ddb_table, select = FALSE)
+    conn <- tblconn(meta$table, select = FALSE)
     db_conn <- conn$src$con
-    row_sym <- as.name(row_key)
-    group_sym <- as.name("group_id")
 
-    # Register group_df as temporary table (OPTIMIZATION: zero-copy)
-    group_tbl_name <- .register_temp_table(db_conn, group_df, "group")
-    temp_tables <- group_tbl_name
-    on.exit(.unregister_temp_tables(db_conn, temp_tables), add = TRUE)
-
-    # Pass 1: Compute sums AND detection counts together (OPTIMIZED)
-    # Previously this was 2 separate queries
-    pass1_aggr <- list(
-        stored_sum = call("sum", datacol, na.rm = TRUE),
-        stored_n = call("n"),
-        n_detected = call("sum", call("as.integer", call(">", datacol, threshold)),
-                          na.rm = TRUE)
+    stats <- .fused_group_variance_stats(
+        conn, db_conn, row_key, col_key, datacol, group_df, "group_id",
+        col_ids = combined_levels, group_sizes = group_sizes,
+        col_names = combined_levels, ngenes = ngenes, rnames = rnames,
+        row_keyvals = unname(row_keycol), fill = fill,
+        inner = TRUE, skip_empty_groups = TRUE, detect_threshold = threshold
     )
-
-    pass1_result <- conn
-    pass1_result <- filter(pass1_result, !!as.name(col_key) %in% local(group_df[[col_key]]))
-    pass1_result <- left_join(pass1_result, tbl(db_conn, group_tbl_name), by = col_key)
-    pass1_result <- group_by(pass1_result, !!row_sym, !!group_sym)
-    pass1_result <- summarize(pass1_result, !!!pass1_aggr, .groups = "drop")
-    pass1_result <- collect(pass1_result)
-    pass1_result$stored_n <- as.integer(pass1_result$stored_n)
-    pass1_result$n_detected <- as.integer(pass1_result$n_detected)
-
-    # Pivot to matrices and compute means
-    row_keyvals <- unname(row_keycol)
-    means <- matrix(NA_real_, nrow = ngenes, ncol = length(combined_levels),
-                    dimnames = list(rnames, combined_levels))
-    vars <- matrix(NA_real_, nrow = ngenes, ncol = length(combined_levels),
-                   dimnames = list(rnames, combined_levels))
-    ndetected <- matrix(0L, nrow = ngenes, ncol = length(combined_levels),
-                        dimnames = list(rnames, combined_levels))
-
-    # Handle fill value for detection
-    fill_detected <- as.integer(fill > threshold)
-
-    # Compute means and detection counts from pass 1 results
-    for (g in combined_levels) {
-        group_n <- group_sizes[g]
-        if (group_n == 0L) next
-
-        group_result <- pass1_result[pass1_result$group_id == g, , drop = FALSE]
-        row_idx <- match(group_result[[row_key]], row_keyvals)
-
-        # Initialize with fill values
-        stored_sum <- rep(fill * group_n, ngenes)
-        detected <- rep(fill_detected * group_n, ngenes)
-
-        if (nrow(group_result) > 0L) {
-            # Update sums with actual data
-            stored_sum[row_idx] <- group_result$stored_sum +
-                fill * (group_n - group_result$stored_n)
-            # Update detection counts
-            detected[row_idx] <- group_result$n_detected +
-                fill_detected * (group_n - group_result$stored_n)
-        }
-
-        means[, g] <- stored_sum / group_n
-        ndetected[, g] <- detected
-    }
-
-    # Pass 2: Compute sum of squared deviations (numerically stable)
-    # Create mean lookup table for SQL join
-    mean_lookup <- data.frame(
-        row_key = rep(row_keyvals, length(combined_levels)),
-        group_id = rep(combined_levels, each = ngenes),
-        gene_mean = as.vector(means),
-        stringsAsFactors = FALSE
-    )
-    names(mean_lookup)[1L] <- row_key
-
-    # Register mean_lookup as temporary table (OPTIMIZATION: zero-copy)
-    mean_tbl_name <- .register_temp_table(db_conn, mean_lookup, "means")
-    temp_tables <- c(temp_tables, mean_tbl_name)
-
-    # SQL: compute sum of (x - mean)^2 per gene per group
-    dev_sq_sym <- as.name("dev_sq")
-    mean_sym <- as.name("gene_mean")
-
-    conn2 <- tblconn(ddb_table, select = FALSE)
-    conn2 <- filter(conn2, !!as.name(col_key) %in% local(group_df[[col_key]]))
-    conn2 <- left_join(conn2, tbl(db_conn, group_tbl_name), by = col_key)
-    conn2 <- left_join(conn2, tbl(db_conn, mean_tbl_name), by = c(row_key, "group_id"))
-
-    # Compute (x - mean)^2
-    dev_sq_expr <- list(dev_sq = call("*",
-                                      call("-", datacol, mean_sym),
-                                      call("-", datacol, mean_sym)))
-    conn2 <- mutate(conn2, !!!dev_sq_expr)
-
-    # Sum squared deviations per gene per group
-    var_aggr <- list(
-        sum_dev_sq = call("sum", dev_sq_sym, na.rm = TRUE),
-        stored_n = call("n")
-    )
-    var_result <- group_by(conn2, !!row_sym, !!group_sym)
-    var_result <- summarize(var_result, !!!var_aggr, .groups = "drop")
-    var_result <- collect(var_result)
-    var_result$stored_n <- as.integer(var_result$stored_n)
-
-    # Compute variances with fill value contribution
-    for (g in combined_levels) {
-        group_n <- group_sizes[g]
-        if (group_n == 0L || group_n <= 1L) {
-            vars[, g] <- NA_real_
-            next
-        }
-
-        group_var_result <- var_result[var_result$group_id == g, , drop = FALSE]
-        row_idx <- match(group_var_result[[row_key]], row_keyvals)
-
-        # Initialize with fill value contribution
-        gene_mean <- means[, g]
-        n_fill <- group_n
-        sum_dev_sq <- (fill - gene_mean)^2 * n_fill
-
-        # Update with actual data
-        if (nrow(group_var_result) > 0L) {
-            actual_n <- group_var_result$stored_n
-            actual_sum_dev_sq <- group_var_result$sum_dev_sq
-            n_fill_actual <- group_n - actual_n
-
-            sum_dev_sq[row_idx] <- actual_sum_dev_sq +
-                (fill - gene_mean[row_idx])^2 * n_fill_actual
-        }
-
-        # Sample variance with Bessel's correction
-        vars[, g] <- sum_dev_sq / (group_n - 1L)
-    }
 
     if (is.null(block)) {
-        list(means = means, vars = vars, ndetected = ndetected, ncells = group_sizes)
+        list(means = stats$means, vars = stats$vars, ndetected = stats$ndetected,
+             ncells = group_sizes)
     } else {
-        list(means = means, vars = vars, ndetected = ndetected, ncells = group_sizes,
-             ngroups = ngroups, nblocks = nblocks, group_levels = group_levels)
+        list(means = stats$means, vars = stats$vars, ndetected = stats$ndetected,
+             ncells = group_sizes, ngroups = ngroups, nblocks = nblocks,
+             group_levels = group_levels)
     }
 }
 
@@ -2195,8 +2085,29 @@ function(x, groups, group_levels, pairs, lfc)
     # Initialize result matrix
     auc_matrix <- matrix(NA_real_, nrow = ngenes, ncol = npairs)
 
+    ord <- paste(pairs$left, pairs$right)
+    rev <- paste(pairs$right, pairs$left)
+    src <- seq_len(npairs)
+    flip <- logical(npairs)
+    if (lfc == 0) {
+        for (p in seq_len(npairs)) {
+            q <- match(ord[p], ord)
+            if (q == p) {
+                q <- match(rev[p], ord)
+                if (!is.na(q) && q < p) {
+                    src[p] <- q
+                    flip[p] <- TRUE
+                }
+            } else {
+                src[p] <- q
+            }
+        }
+    }
+    todo <- which(src == seq_len(npairs))
+    mirror <- src
+
     # Compute AUC for each pairwise comparison
-    for (p in seq_len(npairs)) {
+    for (p in todo) {
         left_idx <- pairs$left[p]
         right_idx <- pairs$right[p]
         left_group <- group_levels[left_idx]
@@ -2287,6 +2198,9 @@ ORDER BY gene
         if (any(!is.na(gene_idx))) {
             auc_matrix[gene_idx[!is.na(gene_idx)], p] <- result$auc[!is.na(gene_idx)]
         }
+    }
+    for (p in which(src != seq_len(npairs))) {
+        auc_matrix[, p] <- if (flip[p]) 1 - auc_matrix[, src[p]] else auc_matrix[, src[p]]
     }
 
     auc_matrix

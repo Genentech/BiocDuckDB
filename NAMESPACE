@@ -302,6 +302,7 @@ importFrom(duckdb,
 )
 importFrom(jsonlite,
   fromJSON,
+  parse_json,
   read_json,
   write_json
 )

@@ -148,12 +148,28 @@ NULL
 
     df <- collect(select(conn, all_of(c(row_key, col_key, datacol_name))))
     sparseMatrix(
-        i = match(df[[row_key]], unname(row_keycol)),
-        j = match(df[[col_key]], unname(col_keycol)),
+        i = .keyPositions(df[[row_key]], row_keycol),
+        j = .keyPositions(df[[col_key]], col_keycol),
         x = df[[datacol_name]],
         dims = c(length(row_keycol), length(col_keycol)),
         dimnames = list(names(row_keycol), names(col_keycol))
     )
+}
+
+.keyPositions <- function(values, keycol) {
+    keys <- unname(keycol)
+    if (inherits(values, "integer64"))
+        values <- as.double(values)
+    n <- length(keys)
+    if (is.numeric(values) && is.integer(keys) && n > 0L &&
+        isTRUE(keys[[1L]] == 1L && keys[[n]] == n && !is.unsorted(keys, strictly = TRUE))) {
+        # strictly increasing from 1 to n: the keys are exactly 1..n
+        rng <- suppressWarnings(range(values, na.rm = TRUE))
+        if (rng[[1L]] >= 1 && rng[[2L]] <= n &&
+            (is.integer(values) || all(values == trunc(values), na.rm = TRUE)))
+            return(as.integer(values))
+    }
+    match(values, keys)
 }
 
 #' @export

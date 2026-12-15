@@ -241,27 +241,25 @@ function(x, xmin, xmax, ymin, ymax, x_col = "x", y_col = "y", ...) {
     pts <- spatialPoints(x)
     shps <- spatialShapes(x)
     retained <- list()
-    for (nm in names(pts)) {
-        el <- pts[[nm]]
-        idx <- .subsetLayerByBbox(el, xmin, xmax, ymin, ymax, x_col, y_col)
-        retained[[nm]] <- .getInstanceIdsFromLayer(el, idx)
+    pt_idx <- lapply(seq_along(pts), function(i)
+        .subsetLayerByBbox(pts[[i]], xmin, xmax, ymin, ymax, x_col, y_col))
+    shp_idx <- lapply(seq_along(shps), function(i)
+        .subsetLayerByBboxShapes(shps[[i]], xmin, xmax, ymin, ymax))
+    for (i in seq_along(pts)) {
+        nm <- names(pts)[[i]]
+        retained[[nm]] <- .getInstanceIdsFromLayer(pts[[i]], pt_idx[[i]])
     }
-    for (nm in names(shps)) {
-        el <- shps[[nm]]
-        idx <- .subsetLayerByBboxShapes(el, xmin, xmax, ymin, ymax)
-        if (length(idx))
-            retained[[nm]] <- .getInstanceIdsFromLayer(el, idx)
+    for (i in seq_along(shps)) {
+        nm <- names(shps)[[i]]
+        if (length(shp_idx[[i]]))
+            retained[[nm]] <- .getInstanceIdsFromLayer(shps[[i]], shp_idx[[i]])
     }
     x <- .propagateSpatialSubset(x, retained)
-    filt_pts <- lapply(names(pts), function(nm) {
-        el <- pts[[nm]]
-        el[.subsetLayerByBbox(el, xmin, xmax, ymin, ymax, x_col, y_col), , drop = FALSE]
-    })
+    filt_pts <- lapply(seq_along(pts), function(i)
+        pts[[i]][pt_idx[[i]], , drop = FALSE])
     names(filt_pts) <- names(pts)
-    filt_shps <- lapply(names(shps), function(nm) {
-        el <- shps[[nm]]
-        el[.subsetLayerByBboxShapes(el, xmin, xmax, ymin, ymax), , drop = FALSE]
-    })
+    filt_shps <- lapply(seq_along(shps), function(i)
+        shps[[i]][shp_idx[[i]], , drop = FALSE])
     names(filt_shps) <- names(shps)
     replaceSlots(x,
         points = PointsLayerList(filt_pts),
@@ -281,27 +279,25 @@ function(x, polygon, x_col = "x", y_col = "y", ...) {
     pts <- spatialPoints(x)
     shps <- spatialShapes(x)
     retained <- list()
-    for (nm in names(pts)) {
-        el <- pts[[nm]]
-        idx <- .subsetLayerByGeometry(el, polygon, coords = c(x_col, y_col))
-        retained[[nm]] <- .getInstanceIdsFromLayer(el, idx)
+    pt_idx <- lapply(seq_along(pts), function(i)
+        .subsetLayerByGeometry(pts[[i]], polygon, coords = c(x_col, y_col)))
+    shp_idx <- lapply(seq_along(shps), function(i)
+        .subsetLayerByGeometry(shps[[i]], polygon, geom = "geometry"))
+    for (i in seq_along(pts)) {
+        nm <- names(pts)[[i]]
+        retained[[nm]] <- .getInstanceIdsFromLayer(pts[[i]], pt_idx[[i]])
     }
-    for (nm in names(shps)) {
-        el <- shps[[nm]]
-        idx <- .subsetLayerByGeometry(el, polygon, geom = "geometry")
-        if (length(idx))
-            retained[[nm]] <- .getInstanceIdsFromLayer(el, idx)
+    for (i in seq_along(shps)) {
+        nm <- names(shps)[[i]]
+        if (length(shp_idx[[i]]))
+            retained[[nm]] <- .getInstanceIdsFromLayer(shps[[i]], shp_idx[[i]])
     }
     x <- .propagateSpatialSubset(x, retained)
-    filt_pts <- lapply(names(pts), function(nm) {
-        el <- pts[[nm]]
-        el[.subsetLayerByGeometry(el, polygon, coords = c(x_col, y_col)), , drop = FALSE]
-    })
+    filt_pts <- lapply(seq_along(pts), function(i)
+        pts[[i]][pt_idx[[i]], , drop = FALSE])
     names(filt_pts) <- names(pts)
-    filt_shps <- lapply(names(shps), function(nm) {
-        el <- shps[[nm]]
-        el[.subsetLayerByGeometry(el, polygon, geom = "geometry"), , drop = FALSE]
-    })
+    filt_shps <- lapply(seq_along(shps), function(i)
+        shps[[i]][shp_idx[[i]], , drop = FALSE])
     names(filt_shps) <- names(shps)
     replaceSlots(x,
         points = PointsLayerList(filt_pts),

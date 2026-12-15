@@ -541,6 +541,26 @@ test_that(".compute_true_auc_sql_DuckDBMatrix's lfc actually shifts the AUC", {
     expect_equal(unname(auc1[, 1L]), unname(oracle1), tolerance = 1e-8)
 })
 
+test_that(".compute_true_auc_sql_DuckDBMatrix gives every ordered pair against the brute-force AUC", {
+    # at lfc = 0 only one order of a pair is ranked and the other is 1 - AUC; the
+    # columns follow the pairs as given, whatever orders and repeats they hold
+    pqmat <- makeSparseDuckDBMatrix()
+    groups <- factor(rep(c("a", "b", "c"), length.out = sparse_m))
+    lv <- levels(groups)
+    pairs <- data.frame(left = c(1L, 2L, 1L, 3L, 2L, 3L, 1L), right = c(2L, 1L, 3L, 1L, 3L, 2L, 2L))
+    res <- BiocDuckDB:::.compute_true_auc_sql_DuckDBMatrix(pqmat, groups, lv, pairs, 0)
+    expect_identical(dim(res), c(sparse_n, nrow(pairs)))
+    for (p in seq_len(nrow(pairs))) {
+        oracle <- vapply(seq_len(sparse_n), function(i)
+            .bruteForceAUC(sparse_dense[i, groups == lv[pairs$left[p]]],
+                           sparse_dense[i, groups == lv[pairs$right[p]]]), 0)
+        expect_equal(unname(res[, p]), oracle, tolerance = 1e-8, info = paste("pair", p))
+    }
+    # a pair listed in one order only is computed as given
+    one <- BiocDuckDB:::.compute_true_auc_sql_DuckDBMatrix(pqmat, groups, lv, pairs[4L, ], 0)
+    expect_equal(unname(one[, 1L]), unname(res[, 4L]), tolerance = 1e-12)
+})
+
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 ### scran summaryMarkerStats tests
 ###
