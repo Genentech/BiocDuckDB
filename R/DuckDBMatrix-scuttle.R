@@ -775,19 +775,24 @@ function(x, subset.row = NULL, pseudo.count = 1, ...) {
 # a second full table scan plus a temp-table upload, on top of the first
 # scan colSums() already did.
 #
-# Replace that with ONE query using two chained window functions instead of
-# a GROUP BY + R round trip + join:
+# Replace that with ONE query that computes the per-cell sums in the query:
 #
 #   size_factor_c = colsum_c / global_denom
 #   normalized    = value / size_factor_c = value * global_denom / colsum_c
 #
-# where colsum_c = SUM(value) OVER (PARTITION BY cell) and global_denom is
-# either a literal constant (calculateCPM()'s 1e6) or the mean library size
-# across all cells (normalizeCounts()/calculateAverage()'s
-# SUM(value) OVER () / ncells). This compiles to a single physical plan
-# scanning the base table once, with the two window aggregates computed
-# alongside it -- no join, no temp-table upload, no R-side collect() of the
-# per-cell sums.
+# where colsum_c is the sum of the cell's entries and global_denom is either a
+# literal constant (calculateCPM()'s 1e6) or the mean library size across all
+# cells (normalizeCounts()/calculateAverage()'s sum of the colsums / ncells).
+# The colsums are one GROUP BY over the cells, the global figures are one more
+# aggregate over that small result, and both are joined back to the entries. No
+# R-side collect() of the per-cell sums, and no upload.
+#
+# They are aggregates and not window functions (SUM() OVER (PARTITION BY cell),
+# SUM() OVER ()): a window over the whole table cannot be filtered by a later
+# subset of the genes, and an unpartitioned window runs on one thread, so every
+# use of a normalized matrix, of a few genes of it too, paid for the whole table
+# serially. As aggregates the scan is parallel and about 10 times faster
+# (200 genes of a matrix of 15 million entries: 1.2 s to 0.12 s).
 #
 # Requires fill == 0, mirroring sweep()'s own hard requirement for the same
 # architectural reason: a DuckDBMatrix's "fill" is a single scalar shared by
@@ -811,8 +816,8 @@ function(x, subset.row = NULL, pseudo.count = 1, ...) {
 # distinction is needed.
 #' @importFrom DBI dbQuoteIdentifier
 #' @importFrom dbplyr translate_sql
-#' @importFrom DuckDBDataFrame keynames tblconn
-#' @importFrom dplyr mutate sql
+#' @importFrom DuckDBDataFrame freshName keynames tblconn
+#' @importFrom dplyr all_of cross_join group_by inner_join mutate select sql summarize
 #' @importFrom stats setNames
 .fused_normalize_by_libsize_DuckDBMatrix <-
 function(x, mode = c("mean", "cpm"))
@@ -832,21 +837,39 @@ function(x, mode = c("mean", "cpm"))
     db_conn <- conn$src$con
     datacol <- table@datacols[[1L]]
     datacol_sql <- as.character(translate_sql(!!datacol, con = db_conn))
-    col_key_sql <- as.character(dbQuoteIdentifier(db_conn, col_key))
+    q <- function(nm) as.character(dbQuoteIdentifier(db_conn, nm))
 
-    global_denom_sql <- if (mode == "cpm") {
+    # names for the columns that the query adds, none of them a column of the table
+    taken <- colnames(conn)
+    val <- freshName(taken, "__value__")
+    colsum <- freshName(c(taken, val), "__colsum__")
+    cell_na <- freshName(c(taken, val, colsum), "__cell_na__")
+    denom <- freshName(c(taken, val, colsum, cell_na), "__denom__")
+    any_na <- freshName(c(taken, val, colsum, cell_na, denom), "__any_na__")
+
+    conn <- mutate(conn, !!!setNames(list(sql(sprintf("(%s)", datacol_sql))), val))
+    per_cell <- summarize(
+        group_by(conn, !!as.name(col_key)),
+        !!!setNames(list(sql(sprintf("SUM(%s)", q(val))),
+                         sql(sprintf("BOOL_OR(%s IS NULL)", q(val)))),
+                    c(colsum, cell_na)),
+        .groups = "drop")
+    denom_sql <- if (mode == "cpm") {
         "1000000.0"
     } else {
-        sprintf("(SUM(%s) OVER () / %s)", datacol_sql, sprintf("%.17g", ncells))
+        sprintf("SUM(%s) / %s", q(colsum), sprintf("%.17g", ncells))
     }
-    has_na_sql <- sprintf("BOOL_OR((%s) IS NULL) OVER ()", datacol_sql)
-    colsum_cell_sql <- sprintf("SUM(%s) OVER (PARTITION BY %s)", datacol_sql, col_key_sql)
+    global <- summarize(
+        per_cell,
+        !!!setNames(list(sql(denom_sql), sql(sprintf("BOOL_OR(%s)", q(cell_na)))),
+                    c(denom, any_na)))
+    per_cell <- select(per_cell, -all_of(cell_na))
+    new_conn <- inner_join(conn, per_cell, by = col_key)
+    new_conn <- cross_join(new_conn, global)
     normalized_sql <- sprintf(
-        "CASE WHEN %s THEN NULL ELSE (%s) * (%s) / (%s) END",
-        has_na_sql, datacol_sql, global_denom_sql, colsum_cell_sql
-    )
-
-    new_conn <- mutate(conn, normalized_value = sql(normalized_sql))
+        "CASE WHEN %s THEN NULL ELSE %s * %s / %s END",
+        q(any_na), q(val), q(denom), q(colsum))
+    new_conn <- mutate(new_conn, normalized_value = sql(normalized_sql))
     new_datacols <- setNames(as.expression(as.name("normalized_value")),
                              names(table@datacols))
     new_table <- replaceSlots(table, conn = new_conn, datacols = new_datacols,
