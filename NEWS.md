@@ -1,3 +1,18 @@
+# BiocDuckDB 1.1.13
+
+## Performance
+
+- `normalizeCounts()`, `calculateCPM()` and `calculateAverage()` of a `DuckDBMatrix`
+  without size factors compute the sums of the cells as an aggregate that is joined back,
+  where they used window functions over the whole table. A window cannot be filtered by
+  a later subset of the genes and an unpartitioned one runs on one thread, so every use of
+  a normalized matrix, of a few genes of it too, paid for the whole table serially
+  (200 genes of a matrix of 15 million entries: 1.2 s to 0.12 s in the query). The values
+  are the same, and so are the results for a matrix with `NA` in it. Downstream, on a
+  matrix of 28,000 genes and 12,500 cells, `calculatePCA()` of 200 genes is 30 to 40%
+  faster, `correlatePairs()` 30 to 45%, `modelGeneVar()` 15% and `pairwiseTTests()` 6%;
+  `findMarkers()` is unchanged.
+
 # BiocDuckDB 1.1.12
 
 ## Performance

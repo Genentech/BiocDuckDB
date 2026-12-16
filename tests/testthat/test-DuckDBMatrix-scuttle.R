@@ -363,13 +363,13 @@ test_that("summarizeAssayByGroup matches the oracle for single- and multi-group 
                  SummarizedExperiment::assay(expected, "sum"))
 })
 
-# Regression tests for the window-function fusion of normalizeCounts()
+# Regression tests for the fusion of normalizeCounts()
 # (and the shared .fused_normalize_by_libsize_DuckDBMatrix() primitive it and
 # calculateAverage()/calculateCPM() use when size.factors is NULL). The
 # historical path was librarySizeFactors(x) -> colSums(x) [collect()] ->
 # sweep(x, 2L, size.factors, "/") [left_join(..., copy = TRUE)]; the fused
-# path computes the same normalized values in one query via two chained
-# window functions. Each test compares against a from-scratch R oracle, and
+# path computes the same normalized values in one query, with the per-cell
+# sums as an aggregate that is joined back. Each test compares against a from-scratch R oracle, and
 # also reconstructs the pre-fusion two-step path inline for a direct
 # before/after comparison.
 
@@ -480,18 +480,41 @@ test_that(".fused_normalize_by_libsize_DuckDBMatrix() refuses a nonzero fill, ma
     expect_error(calculateCPM(m5), "zero-filled")
 })
 
-test_that("the fused normalize query plan scans the base table once with no join", {
+test_that("the fused normalize query is one statement of aggregates, with no window function", {
     m <- makeSparseDuckDBMatrix()
     out <- normalizeCounts(m, transform = "none")
     table <- out@seed@table
     sql_text <- dbplyr::sql_render(DuckDBDataFrame::tblconn(table, select = TRUE))
     db_conn <- DuckDBDataFrame::tblconn(table, select = FALSE)$src$con
+    # a window over the whole table is evaluated before a later subset of the
+    # genes and on one thread, so the sums must be aggregates
+    expect_false(grepl("OVER", sql_text))
     plan <- DBI::dbGetQuery(db_conn, paste("EXPLAIN", sql_text))
     plan_text <- paste(plan[[2]], collapse = "\n")
+    expect_false(grepl("Window", plan_text))
+    expect_true(grepl("GROUP_BY|AGGREGATE", plan_text, ignore.case = TRUE))
+    # a subset of the genes of the result is the same rows of the full result
+    keep <- c(2L, 5L, 7L)
+    expect_equal(as.matrix(out[keep, ]), as.matrix(out)[keep, , drop = FALSE])
+})
 
-    expect_equal(lengths(regmatches(plan_text, gregexpr("Read Parquet", plan_text))), 1L)
-    expect_false(grepl("Join", plan_text))
-    expect_true(grepl("Window", plan_text))
+test_that("normalizeCounts matches the old path for subsets, cells without entries and stored zeros", {
+    m <- makeSparseDuckDBMatrix()
+    dense <- as.matrix(m)
+    for (idx in list(c(1L, 3L, 4L), rev(seq_len(nrow(m))), 2L)) {
+        sub <- m[idx, , drop = FALSE]
+        expect_equal(as.matrix(normalizeCounts(sub, transform = "none")),
+                     as.matrix(.old_normalizeCounts_path(sub)))
+        # the genes of an already normalized matrix are rows of the whole result
+        expect_equal(as.matrix(normalizeCounts(m, transform = "none")[idx, , drop = FALSE]),
+                     as.matrix(normalizeCounts(m, transform = "none"))[idx, , drop = FALSE])
+    }
+    # a subset of the cells is normalized by the library sizes of its own cells
+    cells <- c(1L, 4L, 6L)
+    expect_equal(as.matrix(normalizeCounts(m[, cells, drop = FALSE], transform = "none")),
+                 as.matrix(.old_normalizeCounts_path(m[, cells, drop = FALSE])))
+    expect_equal(as.matrix(calculateCPM(m)[c(1L, 2L), ]),
+                 as.matrix(calculateCPM(m))[c(1L, 2L), ])
 })
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
