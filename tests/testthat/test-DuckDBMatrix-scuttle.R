@@ -498,11 +498,16 @@ test_that("the fused normalize query is one statement of aggregates, with no win
     expect_equal(as.matrix(out[keep, ]), as.matrix(out)[keep, , drop = FALSE])
 })
 
-test_that("normalizeCounts matches the old path for subsets, cells without entries and stored zeros", {
+test_that("normalizeCounts matches the old path for subsets and the cells that have counts", {
     m <- makeSparseDuckDBMatrix()
     dense <- as.matrix(m)
-    for (idx in list(c(1L, 3L, 4L), rev(seq_len(nrow(m))), 2L)) {
+    for (idx in list(c(1L, 3L, 4L), rev(seq_len(nrow(m))), 2L, seq_len(nrow(m)))) {
         sub <- m[idx, , drop = FALSE]
+        if (any(colSums(dense[idx, , drop = FALSE]) <= 0)) {
+            # a cell without counts has no size factor (see the next test)
+            expect_error(normalizeCounts(sub, transform = "none"), "size factors should be positive")
+            next
+        }
         expect_equal(as.matrix(normalizeCounts(sub, transform = "none")),
                      as.matrix(.old_normalizeCounts_path(sub)))
         # the genes of an already normalized matrix are rows of the whole result
@@ -515,6 +520,38 @@ test_that("normalizeCounts matches the old path for subsets, cells without entri
                  as.matrix(.old_normalizeCounts_path(m[, cells, drop = FALSE])))
     expect_equal(as.matrix(calculateCPM(m)[c(1L, 2L), ]),
                  as.matrix(calculateCPM(m))[c(1L, 2L), ])
+})
+
+test_that("a size factor that is not positive stops, as in scuttle", {
+    m <- makeSparseDuckDBMatrix()
+    n <- ncol(m)
+    good <- rep(1.5, n)
+    for (bad in list(replace(good, 2L, 0), replace(good, 2L, -1), replace(good, 2L, NA),
+                     replace(good, 2L, Inf), replace(good, 2L, NaN))) {
+        expect_error(normalizeCounts(m, size.factors = bad), "size factors should be positive")
+        expect_error(calculateCPM(m, size.factors = bad), "size factors should be positive")
+        expect_error(calculateAverage(m, size.factors = bad), "size factors should be positive")
+        expect_error(calculateTPM(m, size.factors = bad), "size factors should be positive")
+    }
+    expect_error(normalizeCounts(m, size.factors = good[-1L]), "does not equal 'ncol\\(x\\)'")
+    ok <- normalizeCounts(m, size.factors = seq_len(n) + 0.5, transform = "none")
+    expect_equal(as.matrix(ok), sweep(as.matrix(m), 2L, (seq_len(n) + 0.5) / mean(seq_len(n) + 0.5), "/"))
+    # a cell without entries, and a cell whose entries are all zero, have no library size
+    d <- as.matrix(m); d[, 3L] <- 0
+    p <- tempfile(fileext = ".parquet"); on.exit(unlink(p), add = TRUE)
+    nz <- which(d != 0, arr.ind = TRUE)
+    arrow::write_parquet(data.frame(`__feature__` = nz[, 1L], `__sample__` = nz[, 2L],
+                                    value = d[nz], check.names = FALSE), p)
+    empty <- DuckDBArray::DuckDBMatrix(p, datacol = "value",
+        keycols = list(`__feature__` = seq_len(nrow(d)), `__sample__` = seq_len(ncol(d))))
+    expect_error(normalizeCounts(empty), "size factors should be positive")
+    expect_error(calculateCPM(empty), "size factors should be positive")
+    zeros <- data.frame(`__feature__` = c(nz[, 1L], 1L), `__sample__` = c(nz[, 2L], 3L),
+                        value = c(d[nz], 0), check.names = FALSE)
+    arrow::write_parquet(zeros, p)
+    stored_zero <- DuckDBArray::DuckDBMatrix(p, datacol = "value",
+        keycols = list(`__feature__` = seq_len(nrow(d)), `__sample__` = seq_len(ncol(d))))
+    expect_error(normalizeCounts(stored_zero), "size factors should be positive")
 })
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

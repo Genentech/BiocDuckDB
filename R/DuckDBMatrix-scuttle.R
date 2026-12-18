@@ -60,7 +60,12 @@
 #'         pseudo.count = 1, center.size.factors = TRUE, subset.row = NULL, ...)}:}{
 #'     Normalizes counts by dividing by size factors.
 #'     \describe{
-#'       \item{\code{size.factors}}{numeric vector of cell-specific size factors}
+#'       \item{\code{size.factors}}{numeric vector of cell-specific size
+#'         factors, one for each cell, all finite and above zero. As in scuttle,
+#'         a factor that is not stops with \dQuote{size factors should be
+#'         positive}. Without \code{size.factors} the library sizes are used, so
+#'         a cell without counts stops the same way; a cell whose counts include
+#'         an \code{NA} makes the whole result \code{NA}.}
 #'       \item{\code{log}}{logical scalar indicating whether normalized values
 #'         should be log2-transformed}
 #'       \item{\code{transform}}{string specifying the transformation to apply
@@ -764,6 +769,20 @@ function(x, subset.row = NULL, pseudo.count = 1, ...) {
 })
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+### Size factors must be positive (as in scuttle)
+###
+
+.check_size_factors <- function(size.factors, ncells) {
+    if (length(size.factors) != ncells) {
+        stop("number of size factors does not equal 'ncol(x)'", call. = FALSE)
+    }
+    if (!all(is.finite(size.factors) & size.factors > 0)) {
+        stop("size factors should be positive", call. = FALSE)
+    }
+    invisible(size.factors)
+}
+
+### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 ### Fused library-size normalization (shared by normalizeCounts(),
 ### calculateAverage(), and calculateCPM() when size.factors is NULL)
 ###
@@ -817,7 +836,7 @@ function(x, subset.row = NULL, pseudo.count = 1, ...) {
 #' @importFrom DBI dbQuoteIdentifier
 #' @importFrom dbplyr translate_sql
 #' @importFrom DuckDBDataFrame freshName keynames tblconn
-#' @importFrom dplyr all_of cross_join group_by inner_join mutate select sql summarize
+#' @importFrom dplyr all_of collect cross_join group_by inner_join mutate select sql summarize
 #' @importFrom stats setNames
 .fused_normalize_by_libsize_DuckDBMatrix <-
 function(x, mode = c("mean", "cpm"))
@@ -863,6 +882,14 @@ function(x, mode = c("mean", "cpm"))
         per_cell,
         !!!setNames(list(sql(denom_sql), sql(sprintf("BOOL_OR(%s)", q(cell_na)))),
                     c(denom, any_na)))
+    seen <- collect(summarize(
+        per_cell,
+        n = sql("COUNT(*)"),
+        bad = sql(sprintf("COUNT(*) FILTER (WHERE %s <= 0)", q(colsum)))))
+    if (seen[["n"]][[1L]] < ncells || seen[["bad"]][[1L]] > 0) {
+        stop("size factors should be positive: a cell has no counts, so its ",
+             "library size is not a size factor", call. = FALSE)
+    }
     per_cell <- select(per_cell, -all_of(cell_na))
     new_conn <- inner_join(conn, per_cell, by = col_key)
     new_conn <- cross_join(new_conn, global)
@@ -911,6 +938,7 @@ function(x, size.factors = NULL, log = TRUE, transform = c("log", "none", "asinh
     if (is.null(size.factors)) {
         out <- .fused_normalize_by_libsize_DuckDBMatrix(x, mode = "mean")
     } else {
+        .check_size_factors(size.factors, ncol(x))
         if (center.size.factors) {
             size.factors <- size.factors / mean(size.factors)
         }
@@ -948,6 +976,7 @@ function(x, size.factors = NULL, subset.row = NULL, ...,
     if (is.null(size.factors)) {
         .fused_normalize_by_libsize_DuckDBMatrix(x, mode = "cpm")
     } else {
+        .check_size_factors(size.factors, ncol(x))
         lib.sizes <- colSums(x) / 1e6
         lib.sizes <- size.factors / mean(size.factors) * mean(lib.sizes)
         sweep(x, 2L, lib.sizes, FUN = "/")
@@ -980,6 +1009,7 @@ function(x, size.factors = NULL, subset.row = NULL, BPPARAM = SerialParam(), ...
     if (is.null(size.factors)) {
         x <- .fused_normalize_by_libsize_DuckDBMatrix(x, mode = "mean")
     } else {
+        .check_size_factors(size.factors, ncol(x))
         size.factors <- size.factors / mean(size.factors)
         x <- sweep(x, 2L, size.factors, FUN = "/")
     }

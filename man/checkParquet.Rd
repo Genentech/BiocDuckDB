@@ -13,7 +13,9 @@ checkParquet(path, deep = FALSE)
 \code{features} and \code{samples} tables to check that its values are the
 integers 1 to n, each once, as \code{\link{readParquet}} does when it reads
 the package, and the index columns of each array to check that no coordinate
-is held twice. \code{FALSE} does not read any column.}
+is held twice, and, for a foreign key from one column to a column of another
+resource, that each value is held there. \code{FALSE} does not read any
+column.}
 }
 \value{
 An object of class \code{"checkParquet"}, a list with \code{path},
@@ -39,7 +41,8 @@ The checks, and the \code{check} that names each:
     orders are lists of the right kind. \code{\link{readParquet}} refuses the
     same package with the same message.}
   \item{\code{incomplete}}{No \code{_INCOMPLETE} marker, in the package or in
-    a resource: a write that was not finished.}
+    a resource, at the top of it or in any directory of it (a partitioned assay
+    has one directory for each group): a write that was not finished.}
   \item{\code{unlisted}}{Every entry at the top of the directory is the
     manifest or a resource that the manifest lists.}
   \item{\code{revision}}{The \code{writer} block, and whether this package
@@ -92,6 +95,20 @@ The checks, and the \code{check} that names each:
   \item{\code{categories}}{With \code{deep = TRUE}, a column that declares
     \code{categories} holds only values that it lists; any other reads as
     \code{NA}.}
+  \item{\code{grid}}{An assay that is partitioned by a grid (its
+    \code{partitioning} names the group columns): each Parquet file is in a
+    directory \code{<column>=<integer>} for each group column, in that order,
+    and a file that is not Parquet (a write that was killed leaves them) is a
+    warning. Reads no column. With \code{deep = TRUE} the footers of the
+    files are read too: a file is in a group that the dimension table does
+    not have, or holds keys outside the rows of the group of its directory (a
+    file that was replaced by the file of another cell). A cell of the grid
+    that has no file is not a problem: a writer that holds no entry for it
+    may write none.}
+  \item{\code{unverified}}{With \code{deep = TRUE}, a statistic of the data
+    could not be computed (the file could not be read), so the data was not
+    fully checked. A warning, one for each resource, so that a check that
+    could not look does not report a clean package.}
 }
 A nested experiment is checked as a package of its own, and its resources are
 named \code{<experiment>/<resource>}. A package on a remote path

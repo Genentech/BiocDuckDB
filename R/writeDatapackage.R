@@ -149,8 +149,13 @@ function(model, resources, path, main_exp_name = NULL, annotations = NULL,
                  descriptor, package)
 
     dir.create(path, recursive = TRUE, showWarnings = FALSE)
-    write_json(package, path = file.path(path, "datapackage.json"),
-               auto_unbox = TRUE, pretty = TRUE)
+    manifest <- file.path(path, "datapackage.json")
+    tmp <- tempfile(pattern = ".datapackage-", tmpdir = path, fileext = ".json")
+    on.exit(unlink(tmp), add = TRUE)
+    write_json(package, path = tmp, auto_unbox = TRUE, pretty = TRUE)
+    if (!file.rename(tmp, manifest)) {
+        stop("could not write '", manifest, "'", call. = FALSE)
+    }
 
     invisible(package)
 }
@@ -160,6 +165,23 @@ function(model, resources, path, main_exp_name = NULL, annotations = NULL,
 ###
 
 .INCOMPLETE <- "_INCOMPLETE"
+
+.incompleteMarkers <- function(full, nested_only = FALSE) {
+    if (!dir.exists(full)) return(character())
+    top <- list.files(full, all.files = TRUE, no.. = TRUE, include.dirs = TRUE)
+    found <- if (!nested_only && .INCOMPLETE %in% top) .INCOMPLETE else character()
+    if (any(dir.exists(file.path(full, top)))) {
+        deep <- list.files(full, pattern = paste0("^", .INCOMPLETE, "$"),
+                           all.files = TRUE, recursive = TRUE)
+        found <- c(found, setdiff(deep, .INCOMPLETE))
+    }
+    sort(found, method = "radix")
+}
+
+.markerText <- function(markers) {
+    paste0(paste(sprintf("'%s'", head(markers, 3L)), collapse = ", "),
+           if (length(markers) > 3L) sprintf(" and %d more", length(markers) - 3L))
+}
 
 .FORMAT_REVISION <- 2L
 
@@ -174,6 +196,7 @@ function(model, resources, path, main_exp_name = NULL, annotations = NULL,
 .stampResource <- function(resource, path) {
     resource[["parts"]] <- NULL
     resource[["rows"]] <- NULL
+    resource[["n_rows"]] <- NULL
     if (!identical(resource[["format"]], "parquet")) {
         return(resource)
     }
@@ -181,9 +204,11 @@ function(model, resources, path, main_exp_name = NULL, annotations = NULL,
     if (!file.exists(full)) {
         return(resource)
     }
-    if (dir.exists(full) && file.exists(file.path(full, .INCOMPLETE))) {
+    markers <- .incompleteMarkers(full)
+    if (length(markers)) {
         stop("resource '", resource[["name"]], "' (", resource[["path"]], ") is marked ",
-             "incomplete: '", .INCOMPLETE, "' is present in it, so it was still being ",
+             "incomplete: ", .markerText(markers), " ", if (length(markers) == 1L) "is" else "are",
+             " present in it, so it was still being ",
              "written. Finish the write, or delete the marker if it completed.",
              call. = FALSE)
     }

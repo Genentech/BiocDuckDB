@@ -90,7 +90,12 @@ The following normalization methods have optimized DuckDBMatrix implementations:
         pseudo.count = 1, center.size.factors = TRUE, subset.row = NULL, ...)}:}{
     Normalizes counts by dividing by size factors.
     \describe{
-      \item{\code{size.factors}}{numeric vector of cell-specific size factors}
+      \item{\code{size.factors}}{numeric vector of cell-specific size
+        factors, one for each cell, all finite and above zero. As in scuttle,
+        a factor that is not stops with \dQuote{size factors should be
+        positive}. Without \code{size.factors} the library sizes are used, so
+        a cell without counts stops the same way; a cell whose counts include
+        an \code{NA} makes the whole result \code{NA}.}
       \item{\code{log}}{logical scalar indicating whether normalized values
         should be log2-transformed}
       \item{\code{transform}}{string specifying the transformation to apply
