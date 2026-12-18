@@ -297,7 +297,7 @@ no realization required for correctness. Speed is a separate question: the
 ordinary `BSPARAM = BiocSingular::IrlbaParam()` calls `%*%` once per solver
 iteration, so on a `DuckDBMatrix` that cost is paid repeatedly rather than once,
 covered in detail (with measured numbers) in *Benchmarking BiocDuckDB*. Passing
-`BSPARAM = DuckDBIrlbaParam()` instead closes that gap: it materializes just the
+`BSPARAM = DuckDBIrlbaParam()` instead closes most of that gap: it materializes just the
 matrix `runPCA()` touches (already filtered and HVG-selected here, not the whole
 `SingleCellExperiment` the way step 2's `as(sce_ddb, "SingleCellExperiment")`
 would) and drives `irlba` directly on it, falling back to the ordinary path

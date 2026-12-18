@@ -12,6 +12,7 @@ export("rowTable<-")
 export("rowTableNames<-")
 export("rowTables<-")
 export(DuckDBIrlbaParam)
+export(addForeignKeys)
 export(checkParquet)
 export(colTable)
 export(colTableNames)
@@ -163,6 +164,7 @@ importFrom(DuckDBDataFrame,
   freshName,
   keynames,
   parquetPartFiles,
+  parquetSource,
   readParquetSchema,
   reconcileParquetSchema,
   redactSecrets,
@@ -281,6 +283,7 @@ importFrom(dbplyr,
 )
 importFrom(dplyr,
   all_of,
+  anti_join,
   collect,
   count,
   cross_join,
@@ -291,7 +294,6 @@ importFrom(dplyr,
   left_join,
   mutate,
   n,
-  n_distinct,
   pull,
   select,
   sql,

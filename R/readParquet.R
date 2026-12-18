@@ -635,11 +635,41 @@ function(path,
                 add(name, "error", "manifest",
                     "'schema$foreignKeys' must be an array of objects that each have 'fields' and, if they have one, a 'reference' that is an object")
             } else {
+                ftypes <- if (!is.null(fieldnames))
+                    setNames(lapply(fields, function(f) f[["type"]]), fieldnames) else list()
                 for (k in fks) {
                     target <- k[["reference"]][["resource"]]
                     if (.isString(target) && nzchar(target) && !(target %in% known)) {
                         add(name, "error", "manifest",
                             sprintf("a foreign key names the resource '%s', which is not in the package", target))
+                    }
+                    # Warnings, not errors: a package with such a key still reads
+                    local <- k[["fields"]]
+                    if (!is.null(fieldnames) && !all(local %in% fieldnames)) {
+                        add(name, "warning", "foreign key",
+                            sprintf("a foreign key names the field %s, which is not in the fields of the resource",
+                                    paste(sprintf("'%s'", setdiff(local, fieldnames)), collapse = ", ")))
+                    }
+                    for (f in intersect(local, names(ftypes))) {
+                        if (identical(ftypes[[f]], "array")) {
+                            add(name, "warning", "foreign key",
+                                sprintf("the foreign key on '%s' is on a field that holds a list for each row, which a Frictionless foreign key cannot reference; hold one row for each (row, value) pair in a long table and key that",
+                                        f))
+                        }
+                    }
+                    tfields <- k[["reference"]][["fields"]]
+                    if (.isString(target) && target %in% known && is.character(tfields)) {
+                        tres <- resources[[match(target, known)]]
+                        tnames <- tres[["schema"]][["fields"]]
+                        if (is.list(tnames) && length(tnames) &&
+                            all(vapply(tnames, function(f) is.list(f) && .isString(f[["name"]]), logical(1L)))) {
+                            tnames <- vapply(tnames, `[[`, character(1L), "name")
+                            if (!all(tfields %in% tnames)) {
+                                add(name, "warning", "foreign key",
+                                    sprintf("a foreign key refers to the field %s of '%s', which is not in the fields of that resource",
+                                            paste(sprintf("'%s'", setdiff(tfields, tnames)), collapse = ", "), target))
+                            }
+                        }
                     }
                 }
             }
@@ -1029,6 +1059,16 @@ function(path,
     fullpath <- .resourcePath(path, resource[["path"]])
     if (!.isRemoteTarget(fullpath) && !file.exists(fullpath))
         .resourceError(resource, "it is not in the package")
+    if (!.isRemoteTarget(fullpath)) {
+        markers <- .incompleteMarkers(fullpath, nested_only = TRUE)
+        if (length(markers)) {
+            .resourceError(resource, .markerText(markers), " ",
+                           if (length(markers) == 1L) "is" else "are",
+                           " marked incomplete: '", .INCOMPLETE, "' is present, so the resource ",
+                           "was still being written. Re-run the writer, or delete the marker if ",
+                           "the write is known to have completed.")
+        }
+    }
     .checkStamps(fullpath, resource)
     fullpath
 }
@@ -1369,18 +1409,22 @@ function(path,
 ### SummarizedExperiment objects
 ###
 
-#' @importFrom dplyr collect n n_distinct summarize
-#' @importFrom DuckDBDataFrame DuckDBTable tblconn
+#' @importFrom DBI dbGetQuery dbQuoteIdentifier
+#' @importFrom DuckDBDataFrame acquireDuckDBConn
 .checkDuplicateCoords <- function(fullpath, resource) {
     if (.isRemoteTarget(fullpath)) return(invisible(NULL))
     keys <- .schema_keycols(resource[["schema"]])
     if (length(keys) == 0L) return(invisible(NULL))
     dup <- tryCatch({
-        tab <- tblconn(DuckDBTable(fullpath), select = FALSE)
-        grouped <- group_by(tab, !!!lapply(keys, as.name))
-        counted <- summarize(grouped, n_rows = n(), .groups = "drop")
-        collect(head(filter(counted, !!as.name("n_rows") > 1L), 1L))
-    }, error = function(e) NULL)
+        conn <- acquireDuckDBConn()
+        k <- vapply(keys, function(x) as.character(dbQuoteIdentifier(conn, x)), "")
+        dbGetQuery(conn, sprintf(
+            "SELECT %1$s, count(*) AS n_rows FROM %2$s GROUP BY %1$s HAVING count(*) > 1 LIMIT 1",
+            paste(k, collapse = ", "), .parquetSource(fullpath)))
+    }, error = function(e) {
+        .noteSkipped(fullpath, e)
+        NULL
+    })
     if (is.null(dup) || nrow(dup) == 0L) return(invisible(NULL))
     where <- paste(sprintf("%s = %s", keys, vapply(keys, function(k) format(dup[[k]][[1L]]), "")),
                    collapse = ", ")
@@ -1391,16 +1435,22 @@ function(path,
                    "the coordinates that were already there")
 }
 
+#' @importFrom DuckDBDataFrame parquetSource
+.parquetSource <- function(fullpath) parquetSource(fullpath)
+
 .checkDenseKeys <- function(fullpath, resource, keycol) {
     if (.isRemoteTarget(fullpath) || length(keycol) != 1L || is.na(keycol))
         return(invisible(NULL))
-    key <- as.name(keycol)
-    st <- tryCatch(
-        collect(summarize(tblconn(DuckDBTable(fullpath), select = FALSE),
-                          n = n(), lo = min(!!key, na.rm = TRUE), hi = max(!!key, na.rm = TRUE),
-                          distinct = n_distinct(!!key),
-                          missing = sum(as.integer(is.na(!!key)), na.rm = TRUE))),
-        error = function(e) NULL)
+    st <- tryCatch({
+        conn <- acquireDuckDBConn()
+        k <- as.character(dbQuoteIdentifier(conn, keycol))
+        dbGetQuery(conn, sprintf(
+            "SELECT count(*) AS n, min(%1$s) AS lo, max(%1$s) AS hi, count(DISTINCT %1$s) AS \"distinct\", count(*) - count(%1$s) AS missing FROM %2$s",
+            k, .parquetSource(fullpath)))
+    }, error = function(e) {
+        .noteSkipped(fullpath, e)
+        NULL
+    })
     if (is.null(st) || nrow(st) != 1L)
         return(invisible(NULL))
     n <- as.numeric(st[["n"]])

@@ -44,6 +44,12 @@
 #'   streamed total differs, a \emph{warning} is emitted (an unbound junction
 #'   table can legitimately differ; a bound one usually indicates an off-by-one
 #'   or a dropped block).
+#' @param strict_rows Logical. \code{TRUE} makes a streamed total that is not
+#'   \code{expected_rows} an error, of class \code{biocduckdb_lossy_error},
+#'   where the default is the warning. The \code{_INCOMPLETE} marker stays in
+#'   place, as it does for a misaligned \code{dimtbl}, so the resource cannot be
+#'   read as it is. Use it for a resource whose row count is known, where a
+#'   dropped block is a lost part of the data.
 #' @param part_digits Zero-padding width for the part index in filenames. The
 #'   reader globs \code{*.parquet}, so this is cosmetic; defaults to \code{6L}.
 #' @param name Resource name recorded in the descriptor (default
@@ -68,9 +74,13 @@
 #'
 #' \strong{Commit boundary.} A multi-part resource is complete only once every
 #' part is written. To make "readable only when complete" hold by construction,
-#' an \code{_INCOMPLETE} marker file is dropped into \code{path} immediately
-#' before part 0 is written and removed once the stream finishes, so a crash
-#' during part 0 is covered too. A finished resource is therefore a clean
+#' an \code{_INCOMPLETE} marker file is created in \code{path}, together with
+#' the directory, before the first block is asked for, and removed once the
+#' stream finishes, so a crash while the producer builds the first block or
+#' while part 0 is written is covered too. \code{path} must not exist or must
+#' be an empty directory: a directory that already holds files is refused, since
+#' a second write would overwrite part 0 and leave the parts of the first beside
+#' the new ones. A finished resource is therefore a clean
 #' directory of only parquet parts that the reader loads normally, while an
 #' interrupted write leaves the marker behind; \code{DuckDBDataFrame} refuses
 #' to open a directory carrying the marker, so a read of an incomplete
@@ -106,18 +116,23 @@ writeStreamingResource <-
 function(blocks, path, dimension,
          indexcol = "__index__", keycol = "__name__", layout = "data_frame",
          refs = NULL, dimtbl = NULL, cluster_by = NULL,
-         index_max = NULL, expected_rows = NULL,
+         index_max = NULL, expected_rows = NULL, strict_rows = FALSE,
          part_digits = 6L, name = basename(path), ...)
 {
+    if (!isTRUE(strict_rows) && !isFALSE(strict_rows)) {
+        stop("'strict_rows' must be TRUE or FALSE")
+    }
     if (!is.function(blocks)) {
         stop("'blocks' must be a function of one argument (the 1-based part ",
              "index) returning a data.frame block, or NULL when exhausted")
     }
 
     resource <- NULL
-    # In-progress marker (see the "Commit boundary" section in the docs): dropped
-    # once part 0 has created the directory and removed on successful completion.
+    # In-progress marker (see the "Commit boundary" section in the docs):
+    # claimed together with the directory before the first block is asked for,
+    # and removed on successful completion.
     marker <- file.path(path, .INCOMPLETE)
+    created <- .claimStreamingPath(path, marker)
     offset <- 0            # numeric (not 0L): a > 2^31-row resource overflows
     written <- 0L          # count of NON-EMPTY parts actually written
     part0_rows <- NA_real_ # rows in part 0, for the narrowing-floor warning
@@ -152,10 +167,6 @@ function(blocks, path, dimension,
             dimtbl_block <- dimtbl[offset + seq_len(nrow(block)), , drop = FALSE]
         }
 
-        if (written == 0L) {
-            dir.create(path, recursive = TRUE, showWarnings = FALSE)
-            file.create(marker)
-        }
         res <- writeParquet(block, path = path, indexcol = indexcol,
                             keycol = keycol, dimension = dimension,
                             layout = layout, refs = refs, dimtbl = dimtbl_block,
@@ -188,10 +199,12 @@ function(blocks, path, dimension,
     # deliver usually means a dropped block or an off-by-one (warning: an
     # unbound junction table can legitimately differ).
     if (!is.null(expected_rows) && offset != expected_rows) {
-        .warnSuite("biocduckdb_lossy_warning",
-                   sprintf("%s streamed %.0f rows but %d were expected (%+.0f).",
-                           basename(path), offset,
-                           expected_rows, offset - expected_rows))
+        msg <- sprintf("%s streamed %.0f rows but %.0f were expected (%+.0f).",
+                       basename(path), offset, expected_rows, offset - expected_rows)
+        if (strict_rows) {
+            .stopSuite("biocduckdb_lossy_error", msg)
+        }
+        .warnSuite("biocduckdb_lossy_warning", msg)
     }
 
     # Stamp the true row count onto the descriptor for downstream checks.
@@ -205,6 +218,35 @@ function(blocks, path, dimension,
     # the resource incomplete. An empty stream never created the marker.
     if (!is.null(resource) && length(resource)) {
         unlink(marker)
+    } else {
+        unlink(marker)
+        if (created && !length(list.files(path, all.files = TRUE, no.. = TRUE))) {
+            unlink(path, recursive = TRUE)
+        }
     }
     invisible(resource)
+}
+
+.claimStreamingPath <- function(path, marker) {
+    created <- FALSE
+    if (dir.exists(path)) {
+        if (length(list.files(path, all.files = TRUE, no.. = TRUE))) {
+            stop("'", path, "' already exists and is not empty. A streamed resource ",
+                 "is written into a new or empty directory; remove the directory ",
+                 "to write it again.", call. = FALSE)
+        }
+    } else if (file.exists(path)) {
+        stop("'", path, "' exists and is not a directory", call. = FALSE)
+    } else {
+        dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+        if (!dir.create(path, showWarnings = FALSE)) {
+            stop("could not create '", path, "': it was made by another process or ",
+                 "its parent cannot be written to", call. = FALSE)
+        }
+        created <- TRUE
+    }
+    if (!file.create(marker)) {
+        stop("could not create the in-progress marker in '", path, "'", call. = FALSE)
+    }
+    created
 }

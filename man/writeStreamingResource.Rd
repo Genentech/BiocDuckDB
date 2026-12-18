@@ -16,6 +16,7 @@ writeStreamingResource(
   cluster_by = NULL,
   index_max = NULL,
   expected_rows = NULL,
+  strict_rows = FALSE,
   part_digits = 6L,
   name = basename(path),
   ...
@@ -63,6 +64,13 @@ streamed total differs, a \emph{warning} is emitted (an unbound junction
 table can legitimately differ; a bound one usually indicates an off-by-one
 or a dropped block).}
 
+\item{strict_rows}{Logical. \code{TRUE} makes a streamed total that is not
+\code{expected_rows} an error, of class \code{biocduckdb_lossy_error},
+where the default is the warning. The \code{_INCOMPLETE} marker stays in
+place, as it does for a misaligned \code{dimtbl}, so the resource cannot be
+read as it is. Use it for a resource whose row count is known, where a
+dropped block is a lost part of the data.}
+
 \item{part_digits}{Zero-padding width for the part index in filenames. The
 reader globs \code{*.parquet}, so this is cosmetic; defaults to \code{6L}.}
 
@@ -106,9 +114,13 @@ is a fatal error rather than a warning.
 
 \strong{Commit boundary.} A multi-part resource is complete only once every
 part is written. To make "readable only when complete" hold by construction,
-an \code{_INCOMPLETE} marker file is dropped into \code{path} immediately
-before part 0 is written and removed once the stream finishes, so a crash
-during part 0 is covered too. A finished resource is therefore a clean
+an \code{_INCOMPLETE} marker file is created in \code{path}, together with
+the directory, before the first block is asked for, and removed once the
+stream finishes, so a crash while the producer builds the first block or
+while part 0 is written is covered too. \code{path} must not exist or must
+be an empty directory: a directory that already holds files is refused, since
+a second write would overwrite part 0 and leave the parts of the first beside
+the new ones. A finished resource is therefore a clean
 directory of only parquet parts that the reader loads normally, while an
 interrupted write leaves the marker behind; \code{DuckDBDataFrame} refuses
 to open a directory carrying the marker, so a read of an incomplete

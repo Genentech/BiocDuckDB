@@ -1,3 +1,74 @@
+# BiocDuckDB 1.1.14
+
+## Bug fixes
+
+- `normalizeCounts()`, `calculateCPM()`, `calculateAverage()` and `calculateTPM()` of a
+  `DuckDBMatrix` stop with "size factors should be positive" when a size factor is not
+  finite or not above zero, and with "number of size factors does not equal 'ncol(x)'"
+  when there are not as many as cells, as scuttle does. Without `size.factors` the library
+  sizes are the factors, so a cell without counts, or whose counts sum to zero, stops the
+  same way. Before, such a cell was divided by zero, and the result differed from scuttle's
+  refusal. A cell whose counts include an `NA` still makes the whole result `NA`. The check
+  without `size.factors` is one aggregate over the per-cell sums, run when the normalized
+  matrix is built (a matrix of 2.6 million entries: 0.31 s to 0.34 s for the whole use).
+- `writeStreamingResource()` claims its directory before it asks for the first block: the
+  directory and the `_INCOMPLETE` marker are made first, so a crash while the producer
+  builds the first block leaves the marker too. A directory that already holds files is
+  refused, where a second write overwrote part 0 and left the later parts of the first
+  write beside the new ones. A new or empty directory is taken, and an empty stream gives
+  back the directory it made.
+- `writeStreamingResource()` has `strict_rows`: with `strict_rows = TRUE` a streamed total
+  that is not `expected_rows` is an error (class `biocduckdb_lossy_error`) and leaves the
+  `_INCOMPLETE` marker, where the default is still the warning. The message formats an
+  expected count above 2^31, which `%d` could not.
+- An array written with `writeParquet()` (an assay, or an array on its own) is marked
+  `_INCOMPLETE` from before its first file until the write returns, by `writeCoordArray()`
+  of DuckDBArray 1.1.11. A write that is killed leaves the marker, which `checkParquet()`,
+  `readParquet()` and `writeDatapackage()` find in any directory of the resource. A whole
+  experiment is still written aside and moved into place only when it is complete, so a failed
+  `writeParquet()` of an experiment leaves nothing at the path; the marker is for an array
+  written directly, or one slab at a time with `append = TRUE`.
+- `writeDatapackage()` writes `datapackage.json` to a temporary file and renames it, so a
+  write that is killed leaves the earlier manifest and never a truncated one. It also drops
+  the private `n_rows` of a streamed descriptor, which callers had to strip; the row count
+  is recorded as `rows`.
+- An `_INCOMPLETE` marker is found in any directory of a resource, not only at its top: by
+  `checkParquet()` (error `incomplete`), by `readParquet()`, and by `writeDatapackage()`. A
+  partitioned assay has one directory for each group, and a writer that works on one group
+  at a time can leave the marker in it, which a read took no notice of and returned the
+  partial cells. A flat resource is not walked, so the check costs one listing of its top.
+- `checkParquet(deep = TRUE)` no longer reports a clean package when a statistic of the data
+  could not be computed: it says so with one warning (`unverified`) for the resource, where the
+  statistic was skipped without a word.
+- `checkParquet()` and `readParquet()` warn about a foreign key on a field that is not in
+  the resource, on a field that holds a list for each row (a Frictionless foreign key cannot
+  refer to one), or to a field that is not in the resource it names; `checkParquet(deep =
+  TRUE)` also reports the values of a foreign key between two resources that the target
+  does not hold. Packages that have such keys still read.
+
+## Performance
+
+- The deep check and the check of the keys of the dimension tables that `readParquet()` makes
+  are each one statement over the source of the Parquet resource (`parquetSource()` of
+  DuckDBDataFrame), where each statistic built a table first, which counts its rows before it
+  runs. The reports are the same, row for row and word for word, on 17 damaged and clean
+  packages (a golden record made before the change is part of the tests), apart from the new
+  `unverified` warnings. `checkParquet(deep = TRUE)` of a package of 4,000 cells and 500 genes:
+  0.71 s to 0.07 s, and `readParquet()` 0.35 s to 0.15 s (measured once, on a busy machine).
+
+## New
+
+- `checkParquet()` checks the grid of a partitioned assay. Without reading a column it
+  finds a Parquet file that is not in a `<column>=<integer>` directory for each group
+  column, and a file that is not Parquet (a write that is killed leaves such files); with
+  `deep = TRUE` it reads the footers of the files, in one statement for each 2,000, and finds
+  a file in a group that the dimension table does not have and a file that holds keys of
+  another group than its directory says (a cell file that was replaced by another's). A cell of
+  the grid with no file is not a problem, since a writer that holds no entry for it may write
+  none. (10,000 files: about 2 to 3 s for the footers, with the machine busy.)
+- `addForeignKeys(resource, refs)` adds foreign keys to the descriptor of a resource that
+  is streamed or described by hand, once each, after checking them against its fields.
+
 # BiocDuckDB 1.1.13
 
 ## Performance
