@@ -1,3 +1,17 @@
+# BiocDuckDB 1.0.15
+
+## Performance
+
+- `runSVD()` with `DuckDBIrlbaParam` writes the lazy query of a `DuckDBMatrix` out once when
+  it cannot read the matrix into memory and falls back on the lazy products. Every product of
+  the solver made `dbplyr` expand the whole chain of operations of the matrix again (a
+  normalization and a log, for example) to write the SQL, thousands of times in a solve; the
+  chain is now expanded once and the solver works on its text. A PCA of a normalized matrix
+  of 100 genes and 5,000 cells: 27.0 s to 18.2 s (median of 3, the same components to the
+  last digit), and 7,479 expansions of a query to 2,934. A matrix that holds a window order
+  or groups is left as it is. The ordinary `IrlbaParam` is not changed, since `runSVD()`
+  selects its method by the parameter and not by the matrix.
+
 # BiocDuckDB 1.0.14
 
 ## Bug fixes

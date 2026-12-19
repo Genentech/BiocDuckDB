@@ -1,5 +1,5 @@
 Package: BiocDuckDB
-Version: 1.0.14
+Version: 1.0.15
 Date: 2026-12-18
 Title: Bioconductor DuckDB Integration and High-Level I/O
 Description:
@@ -115,6 +115,7 @@ Collate:
     'readParquet.R'
     'checkParquet.R'
     'conditions.R'
+    'freezeConn.R'
     'loadIntoMemory.R'
     'writeParquet.R'
     'writeStreamingResource.R'

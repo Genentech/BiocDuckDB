@@ -278,6 +278,7 @@ importFrom(arrow,
 )
 importFrom(beachmat,initializeCpp)
 importFrom(dbplyr,
+  op_sort,
   sql_render,
   translate_sql
 )
@@ -290,6 +291,7 @@ importFrom(dplyr,
   distinct,
   filter,
   group_by,
+  group_vars,
   inner_join,
   left_join,
   mutate,
@@ -314,6 +316,7 @@ importFrom(metapod,
   averageParallelStats,
   combineParallelPValues
 )
+importFrom(methods,is)
 importFrom(scran,
   combineBlocks,
   combineMarkers,
